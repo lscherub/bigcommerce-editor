@@ -20,18 +20,20 @@ function getPrismaClient(): PrismaClient {
     );
   }
 
+  // In serverless environments (Vercel), keep pool size small (max: 1) and
+  // reuse the singleton across warm invocations to avoid exhausting Supabase
+  // connection limits.
   const pool =
     globalForPrisma.pgPool ??
     new Pool({
       connectionString,
-      max: 10,
-      idleTimeoutMillis: 30000,
+      max: process.env.NODE_ENV === "production" ? 1 : 5,
+      idleTimeoutMillis: 10000,
       connectionTimeoutMillis: 10000,
+      allowExitOnIdle: true,
     });
 
-  if (process.env.NODE_ENV !== "production") {
-    globalForPrisma.pgPool = pool;
-  }
+  globalForPrisma.pgPool = pool;
 
   const adapter = new PrismaPg(pool);
   const client = new PrismaClient({
@@ -39,9 +41,7 @@ function getPrismaClient(): PrismaClient {
     log: process.env.NODE_ENV === "development" ? ["error", "warn"] : ["error"],
   });
 
-  if (process.env.NODE_ENV !== "production") {
-    globalForPrisma.prisma = client;
-  }
+  globalForPrisma.prisma = client;
 
   return client;
 }
