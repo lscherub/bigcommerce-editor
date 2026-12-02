@@ -308,12 +308,12 @@ export async function runCatalogSyncStep(params: {
   const page = params.page ?? 1;
   const limit = Math.min(params.limit ?? 50, 100);
 
-  let syncLogId = params.syncLogId;
+  let syncLogId: string;
   let brandsSynced = 0;
   let categoriesSynced = 0;
   let brandMap: Map<number, string> | undefined;
 
-  if (!syncLogId || page === 1) {
+  if (!params.syncLogId || page === 1) {
     const log = await prisma.syncLog.create({
       data: {
         syncType: "FULL",
@@ -326,6 +326,8 @@ export async function runCatalogSyncStep(params: {
     brandsSynced = bcMeta.brandsSynced;
     categoriesSynced = bcMeta.categoriesSynced;
     brandMap = bcMeta.brandMap;
+  } else {
+    syncLogId = params.syncLogId;
   }
 
   try {
