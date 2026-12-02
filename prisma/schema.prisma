@@ -1,0 +1,320 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+}
+
+// ============================================================================
+// BigCommerce Catalog Cache (Source of Truth remains BigCommerce)
+// ============================================================================
+
+model ProductCache {
+  id                    String         @id @default(cuid())
+  bcProductId           Int            @unique
+  name                  String
+  sku                   String         @default("")
+  type                  String         @default("physical")
+  price                 Float          @default(0)
+  costPrice             Float          @default(0)
+  retailPrice           Float          @default(0)
+  salePrice             Float          @default(0)
+  calculatedPrice       Float          @default(0)
+  inventoryLevel        Int            @default(0)
+  inventoryWarningLevel Int            @default(0)
+  inventoryTracking     String         @default("none")
+  brandId               Int?
+  brandName             String?
+  categoryIds           Int[]
+  isVisible             Boolean        @default(true)
+  isFeatured            Boolean        @default(false)
+  availability          String         @default("available")
+  condition             String         @default("New")
+  weight                Float          @default(0)
+  width                 Float          @default(0)
+  height                Float          @default(0)
+  depth                 Float          @default(0)
+  description           String         @default("")
+  pageTitle             String         @default("")
+  metaDescription       String         @default("")
+  metaKeywords          String[]
+  searchKeywords        String         @default("")
+  customUrl             String         @default("")
+  gtin                  String         @default("")
+  mpn                   String         @default("")
+  upc                   String         @default("")
+  sortOrder             Int            @default(0)
+  customFieldsJson      Json?
+  metafieldsJson        Json?
+  rawJson               Json?
+  bcDateModified        DateTime?
+  lastSyncedAt          DateTime       @default(now())
+  createdAt             DateTime       @default(now())
+  updatedAt             DateTime       @updatedAt
+
+  variants              VariantCache[]
+  images                ImageCache[]
+
+  @@index([sku])
+  @@index([name])
+  @@index([brandId])
+  @@index([isVisible])
+}
+
+model VariantCache {
+  id                    String       @id @default(cuid())
+  bcVariantId           Int          @unique
+  bcProductId           Int
+  sku                   String       @default("")
+  price                 Float?
+  costPrice             Float?
+  retailPrice           Float?
+  salePrice             Float?
+  calculatedPrice       Float?
+  inventoryLevel        Int          @default(0)
+  inventoryWarningLevel Int          @default(0)
+  purchasingDisabled    Boolean      @default(false)
+  optionValuesJson      Json?
+  imageUrl              String?
+  gtin                  String       @default("")
+  mpn                   String       @default("")
+  upc                   String       @default("")
+  weight                Float?
+  rawJson               Json?
+  lastSyncedAt          DateTime     @default(now())
+  createdAt             DateTime     @default(now())
+  updatedAt             DateTime     @updatedAt
+
+  product               ProductCache @relation(fields: [bcProductId], references: [bcProductId], onDelete: Cascade)
+
+  @@index([bcProductId])
+  @@index([sku])
+}
+
+model ImageCache {
+  id           String       @id @default(cuid())
+  bcImageId    Int          @unique
+  bcProductId  Int
+  isThumbnail  Boolean      @default(false)
+  sortOrder    Int          @default(0)
+  description  String       @default("")
+  imageFile    String       @default("")
+  urlZoom      String       @default("")
+  urlStandard  String       @default("")
+  urlThumbnail String       @default("")
+  urlTiny      String       @default("")
+  imageHash    String?
+  lastSyncedAt DateTime     @default(now())
+  createdAt    DateTime     @default(now())
+  updatedAt    DateTime     @updatedAt
+
+  product      ProductCache @relation(fields: [bcProductId], references: [bcProductId], onDelete: Cascade)
+
+  @@index([bcProductId])
+  @@index([imageHash])
+}
+
+model BrandCache {
+  id              String   @id @default(cuid())
+  bcBrandId       Int      @unique
+  name            String
+  pageTitle       String   @default("")
+  metaDescription String   @default("")
+  imageUrl        String   @default("")
+  customUrl       String   @default("")
+  lastSyncedAt    DateTime @default(now())
+  createdAt       DateTime @default(now())
+  updatedAt       DateTime @updatedAt
+
+  @@index([name])
+}
+
+model CategoryCache {
+  id           String   @id @default(cuid())
+  bcCategoryId Int      @unique
+  parentId     Int      @default(0)
+  name         String
+  isVisible    Boolean  @default(true)
+  sortOrder    Int      @default(0)
+  treeDepth    Int      @default(0)
+  customUrl    String   @default("")
+  lastSyncedAt DateTime @default(now())
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  @@index([parentId])
+  @@index([name])
+}
+
+// ============================================================================
+// Application Users, Preferences & Saved Views
+// ============================================================================
+
+model AppUser {
+  id          String           @id @default(cuid())
+  email       String           @unique
+  name        String           @default("")
+  role        String           @default("admin")
+  createdAt   DateTime         @default(now())
+  updatedAt   DateTime         @updatedAt
+
+  preferences UserPreference?
+  savedViews  SavedView[]
+}
+
+model UserPreference {
+  id              String   @id @default(cuid())
+  userId          String   @unique
+  theme           String   @default("system")
+  density         String   @default("compact")
+  defaultPageSize Int      @default(100)
+  activeViewId    String?
+  updatedAt       DateTime @updatedAt
+
+  user            AppUser  @relation(fields: [userId], references: [id], onDelete: Cascade)
+}
+
+model SavedView {
+  id          String   @id @default(cuid())
+  userId      String?
+  name        String
+  description String   @default("")
+  columnsJson Json
+  filtersJson Json?
+  sortJson    Json?
+  isDefault   Boolean  @default(false)
+  createdAt   DateTime @default(now())
+  updatedAt   DateTime @updatedAt
+
+  user        AppUser? @relation(fields: [userId], references: [id], onDelete: SetNull)
+}
+
+// ============================================================================
+// Audit History & Background Jobs
+// ============================================================================
+
+enum OperationStatus {
+  PENDING
+  RUNNING
+  COMPLETED
+  PARTIAL_FAILURE
+  FAILED
+}
+
+enum JobItemStatus {
+  PENDING
+  RUNNING
+  SUCCESS
+  FAILED
+  SKIPPED
+}
+
+model EditHistory {
+  id            String   @id @default(cuid())
+  userId        String?
+  bcProductId   Int
+  bcVariantId   Int?
+  sku           String   @default("")
+  productName   String   @default("")
+  entityType    String   @default("product")
+  fieldName     String
+  previousValue String?
+  newValue      String?
+  status        String   @default("SUCCESS")
+  errorMessage  String?
+  jobId         String?
+  createdAt     DateTime @default(now())
+
+  @@index([bcProductId])
+  @@index([createdAt])
+  @@index([jobId])
+}
+
+model ProductUpdateJob {
+  id             String          @id @default(cuid())
+  userId         String?
+  status         OperationStatus @default(PENDING)
+  totalItems     Int             @default(0)
+  processedItems Int             @default(0)
+  succeededItems Int             @default(0)
+  failedItems    Int             @default(0)
+  payloadJson    Json?
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  items          JobItemResult[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model ImageUploadJob {
+  id             String          @id @default(cuid())
+  userId         String?
+  jobType        String          @default("BULK_IMPORT")
+  status         OperationStatus @default(PENDING)
+  totalItems     Int             @default(0)
+  processedItems Int             @default(0)
+  succeededItems Int             @default(0)
+  failedItems    Int             @default(0)
+  startedAt      DateTime?
+  completedAt    DateTime?
+  createdAt      DateTime        @default(now())
+  updatedAt      DateTime        @updatedAt
+
+  items          JobItemResult[]
+
+  @@index([status])
+  @@index([createdAt])
+}
+
+model JobItemResult {
+  id                 String            @id @default(cuid())
+  productUpdateJobId String?
+  imageUploadJobId   String?
+  bcProductId        Int
+  bcVariantId        Int?
+  sku                String            @default("")
+  targetName         String            @default("")
+  action             String            @default("UPDATE")
+  status             JobItemStatus     @default(PENDING)
+  attempts           Int               @default(0)
+  maxAttempts        Int               @default(3)
+  requestJson        Json?
+  responseJson       Json?
+  errorMessage       String?
+  createdAt          DateTime          @default(now())
+  updatedAt          DateTime          @updatedAt
+
+  productUpdateJob   ProductUpdateJob? @relation(fields: [productUpdateJobId], references: [id], onDelete: Cascade)
+  imageUploadJob     ImageUploadJob?   @relation(fields: [imageUploadJobId], references: [id], onDelete: Cascade)
+
+  @@index([productUpdateJobId, status])
+  @@index([imageUploadJobId, status])
+  @@index([bcProductId])
+}
+
+model SyncLog {
+  id               String          @id @default(cuid())
+  syncType         String          @default("FULL")
+  status           OperationStatus @default(RUNNING)
+  productsSynced   Int             @default(0)
+  variantsSynced   Int             @default(0)
+  imagesSynced     Int             @default(0)
+  brandsSynced     Int             @default(0)
+  categoriesSynced Int             @default(0)
+  errorMessage     String?
+  startedAt        DateTime        @default(now())
+  completedAt      DateTime?
+
+  @@index([startedAt])
+}
+
+model AppSetting {
+  key       String   @id
+  valueJson Json
+  updatedAt DateTime @updatedAt
+}
