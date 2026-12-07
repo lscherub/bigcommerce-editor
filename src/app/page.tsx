@@ -6,6 +6,7 @@ import {
   ImageOff,
   FileWarning,
   SearchX,
+  AlertCircle,
   ArrowRight,
   Settings,
 } from "lucide-react";
@@ -28,6 +29,8 @@ async function getDashboardData() {
       recentlyModified,
       recentSyncs,
       recentJobs,
+      recentImageJobs,
+      failedOperations,
     ] = await Promise.all([
       prisma.productCache.count(),
       prisma.productCache.count({ where: { isVisible: true } }),
@@ -52,11 +55,18 @@ async function getDashboardData() {
       }),
       prisma.syncLog.findMany({
         orderBy: { startedAt: "desc" },
-        take: 5,
+        take: 4,
       }),
       prisma.productUpdateJob.findMany({
         orderBy: { createdAt: "desc" },
-        take: 5,
+        take: 4,
+      }),
+      prisma.imageUploadJob.findMany({
+        orderBy: { createdAt: "desc" },
+        take: 4,
+      }),
+      prisma.jobItemResult.count({
+        where: { status: "FAILED" },
       }),
     ]);
 
@@ -70,10 +80,12 @@ async function getDashboardData() {
         productsWithoutImages,
         missingDescription,
         missingSeo,
+        failedOperations,
       },
       recentlyModified,
       recentSyncs,
       recentJobs,
+      recentImageJobs,
     };
   } catch (err) {
     return {
@@ -87,10 +99,12 @@ async function getDashboardData() {
         productsWithoutImages: 0,
         missingDescription: 0,
         missingSeo: 0,
+        failedOperations: 0,
       },
       recentlyModified: [],
       recentSyncs: [],
       recentJobs: [],
+      recentImageJobs: [],
     };
   }
 }
@@ -140,6 +154,16 @@ export default async function DashboardPage() {
       icon: SearchX,
       href: "/editor",
       tone: "text-amber-600 dark:text-amber-400",
+    },
+    {
+      label: "Failed Operations",
+      value: data.metrics.failedOperations,
+      icon: AlertCircle,
+      href: "/history",
+      tone:
+        data.metrics.failedOperations > 0
+          ? "text-red-600 dark:text-red-400"
+          : "text-emerald-600 dark:text-emerald-400",
     },
   ];
 
@@ -196,7 +220,7 @@ export default async function DashboardPage() {
       )}
 
       {/* KPI Grid */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+      <div className="grid grid-cols-2 md:grid-cols-4 lg:grid-cols-7 gap-3">
         {statCards.map((stat) => {
           const Icon = stat.icon;
           return (
@@ -302,7 +326,9 @@ export default async function DashboardPage() {
             </Link>
           </CardHeader>
           <CardContent className="space-y-2.5 text-xs">
-            {data.recentSyncs.length === 0 && data.recentJobs.length === 0 ? (
+            {data.recentSyncs.length === 0 &&
+            data.recentJobs.length === 0 &&
+            data.recentImageJobs.length === 0 ? (
               <p className="text-muted-foreground py-6 text-center">
                 No operations recorded yet.
               </p>
@@ -342,6 +368,32 @@ export default async function DashboardPage() {
                       <div className="font-medium">Bulk Product Update</div>
                       <div className="text-[11px] text-muted-foreground">
                         {j.succeededItems}/{j.totalItems} succeeded &middot;{" "}
+                        {formatDateTime(j.createdAt)}
+                      </div>
+                    </div>
+                    <Badge
+                      variant={
+                        j.status === "COMPLETED"
+                          ? "success"
+                          : j.status === "FAILED" ||
+                              j.status === "PARTIAL_FAILURE"
+                            ? "destructive"
+                            : "warning"
+                      }
+                    >
+                      {j.status}
+                    </Badge>
+                  </div>
+                ))}
+                {data.recentImageJobs.map((j) => (
+                  <div
+                    key={j.id}
+                    className="flex items-center justify-between rounded-md border border-border p-2.5"
+                  >
+                    <div>
+                      <div className="font-medium">Bulk Image Import</div>
+                      <div className="text-[11px] text-muted-foreground">
+                        {j.succeededItems}/{j.totalItems} uploaded &middot;{" "}
                         {formatDateTime(j.createdAt)}
                       </div>
                     </div>

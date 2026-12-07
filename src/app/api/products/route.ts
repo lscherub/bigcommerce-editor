@@ -56,6 +56,15 @@ export async function GET(req: NextRequest) {
       where.images = { none: {} };
     } else if (imageFilter === "has") {
       where.images = { some: {} };
+    } else if (imageFilter === "one") {
+      const singleImageGroups = await prisma.imageCache.groupBy({
+        by: ["bcProductId"],
+        _count: { bcImageId: true },
+        having: { bcImageId: { _count: { equals: 1 } } },
+      });
+      where.bcProductId = {
+        in: singleImageGroups.map((g) => g.bcProductId),
+      };
     }
 
     const allowedSortFields: Record<string, string> = {

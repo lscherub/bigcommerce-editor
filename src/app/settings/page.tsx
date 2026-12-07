@@ -68,13 +68,21 @@ export default function SettingsPage() {
     totalProducts: number;
   } | null>(null);
   const [syncError, setSyncError] = React.useState<string | null>(null);
+  const [prefs, setPrefs] = React.useState({
+    defaultPageSize: 100,
+    syncBatchSize: 50,
+    skipConflictsByDefault: true,
+  });
+  const [savingPrefs, setSavingPrefs] = React.useState(false);
+  const [prefsSavedMsg, setPrefsSavedMsg] = React.useState<string | null>(null);
 
   const loadAll = React.useCallback(async () => {
     setLoadingHealth(true);
     try {
-      const [hRes, sRes] = await Promise.all([
+      const [hRes, sRes, pRes] = await Promise.all([
         fetch("/api/health", { cache: "no-store" }),
         fetch("/api/sync/status", { cache: "no-store" }),
+        fetch("/api/preferences", { cache: "no-store" }),
       ]);
       if (hRes.ok) {
         setHealth(await hRes.json());
@@ -82,10 +90,29 @@ export default function SettingsPage() {
       if (sRes.ok) {
         setStatus(await sRes.json());
       }
+      if (pRes.ok) {
+        const pJson = await pRes.json();
+        if (pJson.preferences) setPrefs(pJson.preferences);
+      }
     } finally {
       setLoadingHealth(false);
     }
   }, []);
+
+  const handleSavePrefs = async () => {
+    setSavingPrefs(true);
+    setPrefsSavedMsg(null);
+    try {
+      const res = await fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(prefs),
+      });
+      if (res.ok) setPrefsSavedMsg("Preferences saved.");
+    } finally {
+      setSavingPrefs(false);
+    }
+  };
 
   React.useEffect(() => {
     void loadAll();
@@ -328,6 +355,78 @@ export default function SettingsPage() {
           {syncError && (
             <div className="rounded-md border border-red-500/30 bg-red-500/10 p-3 text-red-700 dark:text-red-400">
               <strong>Sync Error:</strong> {syncError}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Application Preferences */}
+      <Card>
+        <CardHeader>
+          <CardTitle>Application Preferences</CardTitle>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={savingPrefs}
+            onClick={() => void handleSavePrefs()}
+          >
+            {savingPrefs ? "Saving..." : "Save Preferences"}
+          </Button>
+        </CardHeader>
+        <CardContent className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
+          <div className="space-y-1">
+            <label className="font-medium block">Default Editor Page Size</label>
+            <select
+              value={prefs.defaultPageSize}
+              onChange={(e) =>
+                setPrefs((p) => ({
+                  ...p,
+                  defaultPageSize: Number(e.target.value),
+                }))
+              }
+              className="h-8 w-full rounded border border-border bg-background px-2"
+            >
+              <option value={50}>50 products</option>
+              <option value={100}>100 products</option>
+              <option value={250}>250 products</option>
+            </select>
+          </div>
+          <div className="space-y-1">
+            <label className="font-medium block">Sync Batch Size</label>
+            <select
+              value={prefs.syncBatchSize}
+              onChange={(e) =>
+                setPrefs((p) => ({
+                  ...p,
+                  syncBatchSize: Number(e.target.value),
+                }))
+              }
+              className="h-8 w-full rounded border border-border bg-background px-2"
+            >
+              <option value={25}>25 per request</option>
+              <option value={50}>50 per request</option>
+              <option value={100}>100 per request</option>
+            </select>
+          </div>
+          <div className="flex items-center gap-2 pt-5">
+            <input
+              id="skip-conflicts"
+              type="checkbox"
+              checked={prefs.skipConflictsByDefault}
+              onChange={(e) =>
+                setPrefs((p) => ({
+                  ...p,
+                  skipConflictsByDefault: e.target.checked,
+                }))
+              }
+            />
+            <label htmlFor="skip-conflicts" className="cursor-pointer">
+              Skip external conflicts by default
+            </label>
+          </div>
+          {prefsSavedMsg && (
+            <div className="md:col-span-3 text-emerald-600 dark:text-emerald-400">
+              {prefsSavedMsg}
             </div>
           )}
         </CardContent>
