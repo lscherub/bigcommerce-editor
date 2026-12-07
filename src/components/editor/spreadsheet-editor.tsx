@@ -42,6 +42,8 @@ import type {
 } from "./types";
 import { ReviewSaveModal } from "./review-save-modal";
 import { ExtrasDrawer } from "./extras-drawer";
+import { DescriptionEditorModal } from "./description-editor-modal";
+import { ImageManagerModal } from "./image-manager-modal";
 
 ModuleRegistry.registerModules([AllCommunityModule]);
 
@@ -204,6 +206,17 @@ export function SpreadsheetEditor() {
   const [selectedCount, setSelectedCount] = React.useState(0);
   const [reviewOpen, setReviewOpen] = React.useState(false);
   const [extrasTarget, setExtrasTarget] = React.useState<{
+    id: number;
+    name: string;
+  } | null>(null);
+  const [descriptionTarget, setDescriptionTarget] = React.useState<{
+    rowKey: string;
+    productId: number;
+    productName: string;
+    initialHtml: string;
+    originalHtml: string;
+  } | null>(null);
+  const [imageTarget, setImageTarget] = React.useState<{
     id: number;
     name: string;
   } | null>(null);
@@ -417,19 +430,33 @@ export function SpreadsheetEditor() {
         editable: false,
         resizable: false,
         cellRenderer: (params: ICellRendererParams<GridRow>) => {
-          if (params.value) {
-            return (
-              <img
-                src={params.value}
-                alt=""
-                className="h-6 w-6 mt-0.5 rounded object-cover border border-border bg-white"
-              />
-            );
-          }
-          return (
-            <div className="h-6 w-6 mt-0.5 rounded border border-border bg-surface-muted flex items-center justify-center text-muted-foreground">
+          const row = params.data;
+          const canManage = row?.entityType === "product";
+          const content = params.value ? (
+            <img
+              src={params.value}
+              alt=""
+              className="h-6 w-6 rounded object-cover border border-border bg-white"
+            />
+          ) : (
+            <div className="h-6 w-6 rounded border border-border bg-surface-muted flex items-center justify-center text-muted-foreground">
               <ImageOff className="h-3 w-3" />
             </div>
+          );
+
+          if (!canManage || !row) return <div className="mt-0.5">{content}</div>;
+
+          return (
+            <button
+              type="button"
+              onClick={() =>
+                setImageTarget({ id: row.bcProductId, name: row.name })
+              }
+              title="Click to manage product images"
+              className="mt-0.5 rounded hover:ring-2 hover:ring-primary/50 transition-all cursor-pointer block"
+            >
+              {content}
+            </button>
           );
         },
       },
@@ -663,13 +690,47 @@ export function SpreadsheetEditor() {
         cellClassRules: dirtyRule,
       },
       {
-        headerName: "Description (HTML)",
+        headerName: "Description",
         field: "description",
         width: 240,
-        editable: productOnlyEditable,
-        cellEditor: "agLargeTextCellEditor",
-        cellEditorPopup: true,
+        editable: false,
         cellClassRules: dirtyRule,
+        cellRenderer: (params: ICellRendererParams<GridRow>) => {
+          const row = params.data;
+          if (!row || row.entityType === "variant") return null;
+          const plainText = String(params.value ?? "")
+            .replace(/<[^>]+>/g, " ")
+            .replace(/\s+/g, " ")
+            .trim();
+          const baseProduct = products.find(
+            (p) => p.bcProductId === row.bcProductId
+          );
+          return (
+            <button
+              type="button"
+              onClick={() =>
+                setDescriptionTarget({
+                  rowKey: row.rowKey,
+                  productId: row.bcProductId,
+                  productName: row.name,
+                  initialHtml: String(params.value ?? ""),
+                  originalHtml: baseProduct?.description ?? String(params.value ?? ""),
+                })
+              }
+              title="Click to open Rich Text / HTML description editor"
+              className="flex w-full items-center justify-between gap-2 text-left cursor-pointer hover:text-primary"
+            >
+              <span className="truncate text-xs">
+                {plainText || (
+                  <span className="italic text-muted-foreground">Empty</span>
+                )}
+              </span>
+              <span className="shrink-0 text-[10px] font-medium text-primary">
+                Edit
+              </span>
+            </button>
+          );
+        },
       },
       {
         headerName: "Search Keywords",
@@ -720,7 +781,7 @@ export function SpreadsheetEditor() {
         },
       },
     ];
-  }, [brandNames, brands, hiddenCols, isCellDirty, recordPendingChange]);
+  }, [brandNames, brands, hiddenCols, isCellDirty, products, recordPendingChange]);
 
   const handleFillDown = React.useCallback(() => {
     const api = gridApiRef.current;
@@ -1297,6 +1358,37 @@ export function SpreadsheetEditor() {
         productId={extrasTarget?.id ?? null}
         productName={extrasTarget?.name ?? ""}
         onClose={() => setExtrasTarget(null)}
+      />
+
+      {/* Rich Text & HTML Description Editor Modal */}
+      <DescriptionEditorModal
+        open={Boolean(descriptionTarget)}
+        productId={descriptionTarget?.productId ?? 0}
+        productName={descriptionTarget?.productName ?? ""}
+        initialHtml={descriptionTarget?.initialHtml ?? ""}
+        onClose={() => setDescriptionTarget(null)}
+        onApply={(newHtml) => {
+          if (descriptionTarget) {
+            recordPendingChange(
+              descriptionTarget.rowKey,
+              "description",
+              descriptionTarget.originalHtml,
+              newHtml
+            );
+          }
+          setDescriptionTarget(null);
+        }}
+      />
+
+      {/* Shopify-Style Image Management Popup */}
+      <ImageManagerModal
+        open={Boolean(imageTarget)}
+        productId={imageTarget?.id ?? null}
+        productName={imageTarget?.name ?? ""}
+        onClose={() => setImageTarget(null)}
+        onSaved={() => {
+          void fetchProducts();
+        }}
       />
     </div>
   );
