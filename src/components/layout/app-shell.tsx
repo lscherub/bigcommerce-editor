@@ -8,6 +8,7 @@ import {
   Table2,
   Images,
   UploadCloud,
+  Ruler,
   History,
   Settings,
   PanelLeftClose,
@@ -23,6 +24,7 @@ const NAV_ITEMS = [
   { href: "/editor", label: "Product Editor", icon: Table2 },
   { href: "/images", label: "Image Manager", icon: Images },
   { href: "/bulk-import", label: "Bulk Image Import", icon: UploadCloud },
+  { href: "/size-sync", label: "Product Size Sync", icon: Ruler },
   { href: "/history", label: "Update History", icon: History },
   { href: "/settings", label: "Settings", icon: Settings },
 ] as const;

@@ -318,3 +318,52 @@ model AppSetting {
   valueJson Json
   updatedAt DateTime @updatedAt
 }
+
+// ============================================================================
+// Genesis Pricing App — Product Size Sync
+// ============================================================================
+
+model SizeSyncRun {
+  id                  String         @id @default(cuid())
+  status              String         @default("PREVIEW")
+  totalPricingRecords Int            @default(0)
+  exactMatches        Int            @default(0)
+  readyCount          Int            @default(0)
+  upToDateCount       Int            @default(0)
+  manualReviewCount   Int            @default(0)
+  unmatchedCount      Int            @default(0)
+  missingSizeCount    Int            @default(0)
+  ambiguousCount      Int            @default(0)
+  appliedCount        Int            @default(0)
+  failedCount         Int            @default(0)
+  productUpdateJobId  String?
+  errorMessage        String?
+  createdAt           DateTime       @default(now())
+  updatedAt           DateTime       @updatedAt
+
+  items               SizeSyncItem[]
+
+  @@index([createdAt])
+}
+
+model SizeSyncItem {
+  id                 String      @id @default(cuid())
+  runId              String
+  bcProductId        Int?
+  sku                String      @default("")
+  pricingProductName String      @default("")
+  currentBcName      String      @default("")
+  sizeDesc           String      @default("")
+  proposedName       String      @default("")
+  matchStatus        String
+  reviewDecision     String      @default("PENDING")
+  applyStatus        String      @default("PENDING")
+  errorMessage       String?
+  createdAt          DateTime    @default(now())
+  updatedAt          DateTime    @updatedAt
+
+  run                SizeSyncRun @relation(fields: [runId], references: [id], onDelete: Cascade)
+
+  @@index([runId, matchStatus])
+  @@index([runId, sku])
+}
