@@ -118,6 +118,37 @@ body {
 .tiptap-editor li {
   margin: 0.2rem 0;
 }
+.tiptap-editor .tableWrapper {
+  overflow-x: auto;
+  margin: 0.75rem 0;
+}
+.tiptap-editor table {
+  border-collapse: collapse;
+  width: 100%;
+  table-layout: auto;
+  margin: 0.5rem 0;
+  font-size: 0.875rem;
+}
+.tiptap-editor th,
+.tiptap-editor td {
+  border: 1px solid var(--border-strong);
+  padding: 0.4rem 0.6rem;
+  min-width: 60px;
+  vertical-align: top;
+  position: relative;
+}
+.tiptap-editor th {
+  background-color: var(--surface-muted);
+  font-weight: 600;
+  text-align: left;
+}
+.tiptap-editor .selectedCell::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: rgba(59, 130, 246, 0.16);
+  pointer-events: none;
+}
 .tiptap-editor a {
   color: var(--primary);
   text-decoration: underline;

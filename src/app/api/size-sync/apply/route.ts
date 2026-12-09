@@ -33,6 +33,7 @@ export async function POST(req: NextRequest) {
         where: {
           runId,
           applyStatus: "FAILED",
+          isExcluded: false,
           bcProductId: { not: null },
         },
       });
@@ -41,6 +42,7 @@ export async function POST(req: NextRequest) {
         where: {
           runId,
           id: { in: itemIds },
+          isExcluded: false,
           bcProductId: { not: null },
           OR: [
             { matchStatus: "READY_TO_UPDATE" },

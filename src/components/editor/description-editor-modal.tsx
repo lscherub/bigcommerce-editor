@@ -7,6 +7,7 @@ import Underline from "@tiptap/extension-underline";
 import TextAlign from "@tiptap/extension-text-align";
 import Link from "@tiptap/extension-link";
 import Image from "@tiptap/extension-image";
+import { TableKit } from "@tiptap/extension-table";
 import {
   Bold,
   Italic,
@@ -21,6 +22,8 @@ import {
   Link as LinkIcon,
   Unlink,
   ImagePlus,
+  Table2,
+  Trash2,
   Undo2,
   Redo2,
   RemoveFormatting,
@@ -41,7 +44,36 @@ interface DescriptionEditorModalProps {
 }
 
 const UNSUPPORTED_HTML_PATTERN =
-  /<(table|thead|tbody|tr|td|th|iframe|script|style|svg|video|audio|form|input|button|div|section|article)\b|style\s*=/i;
+  /<(iframe|script|style|svg|video|audio|form|input|button|div|section|article)\b|style\s*=/i;
+
+function escapeHtmlCell(text: string): string {
+  return text
+    .replace(/&/g, "&amp;")
+    .replace(/</g, "&lt;")
+    .replace(/>/g, "&gt;")
+    .replace(/"/g, "&quot;");
+}
+
+function tsvToHtmlTable(tsv: string): string {
+  const rows = tsv
+    .replace(/\r\n/g, "\n")
+    .replace(/\n$/, "")
+    .split("\n")
+    .map((line) => line.split("\t"));
+  if (rows.length === 0) return "";
+  const maxCols = Math.max(...rows.map((r) => r.length));
+  const bodyRows = rows
+    .map((r, rIdx) => {
+      const cells = Array.from({ length: maxCols }, (_, cIdx) => {
+        const val = escapeHtmlCell((r[cIdx] ?? "").trim());
+        const tag = rIdx === 0 ? "th" : "td";
+        return `<${tag}><p>${val}</p></${tag}>`;
+      }).join("");
+      return `<tr>${cells}</tr>`;
+    })
+    .join("");
+  return `<table><tbody>${bodyRows}</tbody></table>`;
+}
 
 export function DescriptionEditorModal({
   open,
@@ -61,6 +93,10 @@ export function DescriptionEditorModal({
   const [imageModalOpen, setImageModalOpen] = React.useState(false);
   const [imageUrl, setImageUrl] = React.useState("");
   const [imageAlt, setImageAlt] = React.useState("");
+  const [tableModalOpen, setTableModalOpen] = React.useState(false);
+  const [tableRows, setTableRows] = React.useState(4);
+  const [tableCols, setTableCols] = React.useState(2);
+  const [tableHeader, setTableHeader] = React.useState(true);
 
   const hasComplexHtml = React.useMemo(
     () => UNSUPPORTED_HTML_PATTERN.test(htmlSource),
@@ -75,7 +111,7 @@ export function DescriptionEditorModal({
       }),
       Underline,
       TextAlign.configure({
-        types: ["heading", "paragraph"],
+        types: ["heading", "paragraph", "tableCell", "tableHeader"],
       }),
       Link.configure({
         openOnClick: false,
@@ -88,12 +124,34 @@ export function DescriptionEditorModal({
         inline: false,
         allowBase64: false,
       }),
+      TableKit.configure({
+        table: {
+          resizable: true,
+          HTMLAttributes: {
+            style: "width: 100%; border-collapse: collapse;",
+          },
+        },
+      }),
     ],
     content: initialHtml,
     editorProps: {
       attributes: {
         class:
           "tiptap-editor min-h-[320px] max-h-[55vh] overflow-y-auto px-4 py-3 text-sm leading-relaxed focus:outline-none",
+      },
+      handlePaste: (view, event) => {
+        const html = event.clipboardData?.getData("text/html") ?? "";
+        const plain = event.clipboardData?.getData("text/plain") ?? "";
+        // If pasting TSV (e.g. from plain text / terminal) without HTML <table>, convert to table
+        if (!/<table\b/i.test(html) && plain.includes("\t") && plain.includes("\n")) {
+          const tableHtml = tsvToHtmlTable(plain);
+          if (tableHtml && editor) {
+            event.preventDefault();
+            editor.chain().focus().insertContent(tableHtml).run();
+            return true;
+          }
+        }
+        return false;
       },
     },
     onUpdate: ({ editor: ed }) => {
@@ -379,11 +437,23 @@ export function DescriptionEditorModal({
               active={imageModalOpen}
               onClick={() => {
                 setLinkModalOpen(false);
+                setTableModalOpen(false);
                 setImageModalOpen((v) => !v);
               }}
               title="Insert image by URL"
             >
               <ImagePlus className="h-3.5 w-3.5" />
+            </ToolbarBtn>
+            <ToolbarBtn
+              active={tableModalOpen || editor.isActive("table")}
+              onClick={() => {
+                setLinkModalOpen(false);
+                setImageModalOpen(false);
+                setTableModalOpen((v) => !v);
+              }}
+              title="Insert / edit table"
+            >
+              <Table2 className="h-3.5 w-3.5" />
             </ToolbarBtn>
 
             <span className="mx-1 h-4 w-px bg-border" />
@@ -465,6 +535,140 @@ export function DescriptionEditorModal({
                   onClick={() => setImageModalOpen(false)}
                 >
                   Cancel
+                </Button>
+              </div>
+            )}
+
+            {/* Table Popover */}
+            {tableModalOpen && (
+              <div className="absolute left-3 top-10 z-20 flex flex-wrap items-center gap-2 rounded-md border border-border bg-surface p-2.5 shadow-lg text-xs">
+                <label className="flex items-center gap-1">
+                  Rows:
+                  <input
+                    type="number"
+                    min={1}
+                    max={30}
+                    value={tableRows}
+                    onChange={(e) => setTableRows(Math.max(1, Number(e.target.value) || 2))}
+                    className="h-7 w-14 rounded border border-border bg-background px-1.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1">
+                  Cols:
+                  <input
+                    type="number"
+                    min={1}
+                    max={12}
+                    value={tableCols}
+                    onChange={(e) => setTableCols(Math.max(1, Number(e.target.value) || 2))}
+                    className="h-7 w-14 rounded border border-border bg-background px-1.5"
+                  />
+                </label>
+                <label className="flex items-center gap-1 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={tableHeader}
+                    onChange={(e) => setTableHeader(e.target.checked)}
+                  />
+                  Header row
+                </label>
+                <Button
+                  size="sm"
+                  className="h-7"
+                  onClick={() => {
+                    editor
+                      .chain()
+                      .focus()
+                      .insertTable({
+                        rows: tableRows,
+                        cols: tableCols,
+                        withHeaderRow: tableHeader,
+                      })
+                      .run();
+                    setTableModalOpen(false);
+                  }}
+                >
+                  Insert Table
+                </Button>
+                <Button
+                  size="sm"
+                  variant="ghost"
+                  className="h-7"
+                  onClick={() => setTableModalOpen(false)}
+                >
+                  Cancel
+                </Button>
+              </div>
+            )}
+
+            {/* Contextual Table Controls when cursor is inside a table */}
+            {editor.isActive("table") && (
+              <div className="w-full flex flex-wrap items-center gap-1 pt-1.5 mt-1 border-t border-border text-[11px]">
+                <span className="text-muted-foreground font-medium mr-1">Table:</span>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().addRowBefore().run()}
+                >
+                  + Row Above
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().addRowAfter().run()}
+                >
+                  + Row Below
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().deleteRow().run()}
+                >
+                  - Row
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().addColumnBefore().run()}
+                >
+                  + Col Left
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().addColumnAfter().run()}
+                >
+                  + Col Right
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().deleteColumn().run()}
+                >
+                  - Col
+                </Button>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().toggleHeaderRow().run()}
+                >
+                  Header Row
+                </Button>
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  className="h-6 px-2 text-[11px]"
+                  onClick={() => editor.chain().focus().deleteTable().run()}
+                >
+                  <Trash2 className="h-3 w-3" />
+                  Delete Table
                 </Button>
               </div>
             )}

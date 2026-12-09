@@ -8,18 +8,28 @@ export type SizeMatchStatus =
   | "UNMATCHED_SKU"
   | "AMBIGUOUS_MATCH";
 
+export interface SizeTerminologyMapping {
+  id: string;
+  code: string;
+  replacement: string;
+  enabled: boolean;
+}
+
 export interface BcProductSummaryForSize {
   bcProductId: number;
   sku: string;
   name: string;
+  brandName?: string | null;
 }
 
 export interface SizeMatchEvaluation {
   bcProductId: number | null;
   sku: string;
+  brandName: string;
   pricingProductName: string;
   currentBcName: string;
   sizeDesc: string;
+  interpretedSize: string;
   proposedName: string;
   matchStatus: SizeMatchStatus;
   reviewDecision: "PENDING" | "APPROVED" | "REJECTED";
@@ -27,7 +37,7 @@ export interface SizeMatchEvaluation {
 }
 
 const SIZE_UNIT_REGEX =
-  /(?:^|[\s(])(\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|oz|lbs?|kg|mcg|mg|g|ml|l|capsules?|caps?|tablets?|tabs?|softgels?|sg|servings?|serv|packets?|pkts?|packs?|ct|count|bars?|chews?|gummies?|scoops?|sticks?|sachets?|vials?|drops?)\b\)?/gi;
+  /(?:^|[\s(])(\d+(?:\.\d+)?)\s*(fl\.?\s*oz\.?|oz|lbs?|kg|mcg|mg|g|ml|l|capsules?|caps?|tablets?|tabs?|softgels?|sg|vcp|vcap|gum|pow|liq|servings?|serv|packets?|pkts?|packs?|ct|count|bars?|chews?|gummies?|scoops?|sticks?|sachets?|vials?|drops?)\b\)?/gi;
 
 const UNIT_ALIASES: Record<string, string> = {
   lbs: "lb",
@@ -43,6 +53,10 @@ const UNIT_ALIASES: Record<string, string> = {
   tablet: "tablets",
   sg: "softgels",
   softgel: "softgels",
+  vcp: "veggie capsules",
+  "veggie capsules": "veggie capsules",
+  vcap: "vegetable capsules",
+  "vegetable capsules": "vegetable capsules",
   serv: "servings",
   serving: "servings",
   pkts: "packets",
@@ -76,6 +90,52 @@ export function normalizeSizeExpression(raw: string): string {
   return `${num}${unit}`;
 }
 
+export function applyTerminologyMapping(
+  sizeDesc: string,
+  mappings: SizeTerminologyMapping[] = []
+): { interpretedSize: string; ambiguous: boolean; reason?: string } {
+  const trimmed = sizeDesc.trim();
+  if (!trimmed) return { interpretedSize: "", ambiguous: false };
+
+  const enabled = mappings.filter(
+    (m) => m.enabled && m.code.trim().length > 0 && m.replacement.trim().length > 0
+  );
+  if (enabled.length === 0) {
+    return { interpretedSize: trimmed, ambiguous: false };
+  }
+
+  // Match a numeric/unit prefix followed by a trailing alphabetic code at the end
+  // e.g. "60VCP", "90 CAP", "120SG", "2x60VCP"
+  const match = trimmed.match(/^(.*\d)\s*([A-Za-z]+)$/);
+  if (!match) {
+    return { interpretedSize: trimmed, ambiguous: false };
+  }
+
+  const prefix = match[1].trim();
+  const code = match[2].trim().toLowerCase();
+
+  const codeMatches = enabled.filter(
+    (m) => m.code.trim().toLowerCase() === code
+  );
+
+  if (codeMatches.length > 1) {
+    return {
+      interpretedSize: trimmed,
+      ambiguous: true,
+      reason: `Ambiguous terminology mapping for code "${match[2]}" (${codeMatches.map((c) => c.replacement).join(" / ")}).`,
+    };
+  }
+
+  if (codeMatches.length === 1) {
+    return {
+      interpretedSize: `${prefix} ${codeMatches[0].replacement.trim()}`,
+      ambiguous: false,
+    };
+  }
+
+  return { interpretedSize: trimmed, ambiguous: false };
+}
+
 interface DetectedSize {
   rawMatch: string;
   normalized: string;
@@ -94,7 +154,6 @@ export function detectSizesInName(productName: string): DetectedSize[] {
     const unitPart = match[2];
     const normalized = normalizeSizeExpression(`${numPart} ${unitPart}`);
 
-    // Trim leading whitespace from rawMatch for clean replacement
     const leadingSpaces = full.length - full.trimStart().length;
     matches.push({
       rawMatch: full.trimStart(),
@@ -107,21 +166,29 @@ export function detectSizesInName(productName: string): DetectedSize[] {
   return matches;
 }
 
+function looksLikePackageSize(text: string): boolean {
+  return /^\d+(?:\.\d+)?\s*[A-Za-z]/.test(text.trim());
+}
+
 export function evaluateProductSizeMatch(
   bcProduct: BcProductSummaryForSize,
-  pricingRecord: PricingAppRecord
+  pricingRecord: PricingAppRecord,
+  mappings: SizeTerminologyMapping[] = []
 ): SizeMatchEvaluation {
   const sizeDesc = pricingRecord.sizeDesc.trim();
   const currentName = bcProduct.name.trim();
+  const brandName = (bcProduct.brandName ?? "").trim();
 
   // Treat empty string and sentinel "NULL"/"null" as blank sizeDesc
   if (!sizeDesc || sizeDesc.toLowerCase() === "null") {
     return {
       bcProductId: bcProduct.bcProductId,
       sku: bcProduct.sku,
+      brandName,
       pricingProductName: pricingRecord.name,
       currentBcName: currentName,
       sizeDesc: "",
+      interpretedSize: "",
       proposedName: currentName,
       matchStatus: "MISSING_SIZE",
       reviewDecision: "PENDING",
@@ -129,85 +196,109 @@ export function evaluateProductSizeMatch(
     };
   }
 
-  const normalizedTarget = normalizeSizeExpression(sizeDesc);
-  const detected = detectSizesInName(currentName);
+  const mapped = applyTerminologyMapping(sizeDesc, mappings);
+  const displayedSize = mapped.interpretedSize || sizeDesc;
 
-  // Check if any detected size in the name matches the normalized target size
-  const exactDetectedMatch = detected.find(
-    (d) => d.normalized === normalizedTarget
-  );
-  if (exactDetectedMatch) {
-    return {
-      bcProductId: bcProduct.bcProductId,
-      sku: bcProduct.sku,
-      pricingProductName: pricingRecord.name,
-      currentBcName: currentName,
-      sizeDesc,
-      proposedName: currentName,
-      matchStatus: "UP_TO_DATE",
-      reviewDecision: "PENDING",
-      reason: `Existing size "${exactDetectedMatch.rawMatch}" matches "${sizeDesc}".`,
-    };
+  const normOrig = normalizeSizeExpression(sizeDesc);
+  const normDisp = normalizeSizeExpression(displayedSize);
+
+  // 1. Check trailing parenthesized segment at the very end of currentName: e.g. "... (60VCP)" or "... (60 Veggie Capsules)"
+  const trailingParenMatch = currentName.match(/\s*\(([^()]+)\)\s*$/);
+  if (trailingParenMatch) {
+    const inner = trailingParenMatch[1].trim();
+    const normInner = normalizeSizeExpression(inner);
+
+    if (
+      normInner === normOrig ||
+      normInner === normDisp ||
+      inner.toLowerCase() === sizeDesc.toLowerCase() ||
+      inner.toLowerCase() === displayedSize.toLowerCase()
+    ) {
+      return {
+        bcProductId: bcProduct.bcProductId,
+        sku: bcProduct.sku,
+        brandName,
+        pricingProductName: pricingRecord.name,
+        currentBcName: currentName,
+        sizeDesc,
+        interpretedSize: displayedSize,
+        proposedName: currentName,
+        matchStatus: "UP_TO_DATE",
+        reviewDecision: "PENDING",
+        reason: `Product name already ends with "(${inner})".`,
+      };
+    }
+
+    // If trailing parentheses look like a different package size, flag for Manual Review (never silently replace!)
+    if (looksLikePackageSize(inner)) {
+      return {
+        bcProductId: bcProduct.bcProductId,
+        sku: bcProduct.sku,
+        brandName,
+        pricingProductName: pricingRecord.name,
+        currentBcName: currentName,
+        sizeDesc,
+        interpretedSize: displayedSize,
+        proposedName: `${currentName} (${displayedSize})`,
+        matchStatus: "MANUAL_REVIEW",
+        reviewDecision: "PENDING",
+        reason: `Existing trailing size "(${inner})" differs from "${displayedSize}".`,
+      };
+    }
   }
 
-  // Also check if the exact Size Desc (e.g. non-standard unit like "24 Count Box")
-  // already appears as a whole token at the end or in parentheses
-  const escapedSize = sizeDesc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const exactTokenRegex = new RegExp(
-    `(?:^|[\\s(])${escapedSize}(?:$|[\\s)])`,
+  // 2. Check if currentName already ends with the size (without parentheses)
+  const escapedOrig = sizeDesc.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const escapedDisp = displayedSize.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const trailingPlainRegex = new RegExp(
+    `(?:^|\\s)(?:${escapedOrig}|${escapedDisp})\\s*$`,
     "i"
   );
-  if (exactTokenRegex.test(currentName)) {
+  if (trailingPlainRegex.test(currentName)) {
     return {
       bcProductId: bcProduct.bcProductId,
       sku: bcProduct.sku,
+      brandName,
       pricingProductName: pricingRecord.name,
       currentBcName: currentName,
       sizeDesc,
+      interpretedSize: displayedSize,
       proposedName: currentName,
       matchStatus: "UP_TO_DATE",
       reviewDecision: "PENDING",
-      reason: `Product name already contains "${sizeDesc}".`,
+      reason: `Product name already ends with "${displayedSize}".`,
     };
   }
 
-  // Rule C: Existing size detected in name, but differs from Pricing App Size Desc -> Manual Review
-  if (detected.length > 0) {
-    const lastDetected = detected[detected.length - 1];
-    // Propose replacing the last detected size (or wrapped in parentheses if original was)
-    const wasParen =
-      lastDetected.rawMatch.startsWith("(") &&
-      lastDetected.rawMatch.endsWith(")");
-    const replacement = wasParen ? `(${sizeDesc})` : sizeDesc;
-    const proposedName = (
-      currentName.slice(0, lastDetected.startIndex) +
-      replacement +
-      currentName.slice(lastDetected.endIndex)
-    )
-      .replace(/\s+/g, " ")
-      .trim();
+  // 3. Non-destructive append: preserve the entire existing BigCommerce name
+  // and append (${displayedSize}) at the end. NEVER replace strengths like "500 mg".
+  const proposedName = `${currentName} (${displayedSize})`.trim();
 
+  if (mapped.ambiguous) {
     return {
       bcProductId: bcProduct.bcProductId,
       sku: bcProduct.sku,
+      brandName,
       pricingProductName: pricingRecord.name,
       currentBcName: currentName,
       sizeDesc,
+      interpretedSize: displayedSize,
       proposedName,
       matchStatus: "MANUAL_REVIEW",
       reviewDecision: "PENDING",
-      reason: `Detected existing size "${lastDetected.rawMatch}" which differs from "${sizeDesc}".`,
+      reason: mapped.reason,
     };
   }
 
-  // Rule A: No existing size detected -> append Size Desc
   return {
     bcProductId: bcProduct.bcProductId,
     sku: bcProduct.sku,
+    brandName,
     pricingProductName: pricingRecord.name,
     currentBcName: currentName,
     sizeDesc,
-    proposedName: `${currentName} ${sizeDesc}`.trim(),
+    interpretedSize: displayedSize,
+    proposedName,
     matchStatus: "READY_TO_UPDATE",
     reviewDecision: "PENDING",
   };
@@ -215,7 +306,8 @@ export function evaluateProductSizeMatch(
 
 export function matchPricingCatalogToBigCommerce(
   pricingRecords: PricingAppRecord[],
-  bcProducts: BcProductSummaryForSize[]
+  bcProducts: BcProductSummaryForSize[],
+  mappings: SizeTerminologyMapping[] = []
 ): {
   items: SizeMatchEvaluation[];
   stats: {
@@ -229,7 +321,6 @@ export function matchPricingCatalogToBigCommerce(
     ambiguousCount: number;
   };
 } {
-  // Index BigCommerce products by exact SKU string (preserving leading zeros)
   const bcBySku = new Map<string, BcProductSummaryForSize[]>();
   for (const p of bcProducts) {
     const sku = p.sku.trim();
@@ -239,7 +330,6 @@ export function matchPricingCatalogToBigCommerce(
     bcBySku.set(sku, list);
   }
 
-  // Group Pricing App records by exact SKU string to detect duplicates/ambiguity
   const pricingBySku = new Map<string, PricingAppRecord[]>();
   for (const r of pricingRecords) {
     const sku = r.sku.trim();
@@ -266,9 +356,11 @@ export function matchPricingCatalogToBigCommerce(
       items.push({
         bcProductId: null,
         sku,
+        brandName: "",
         pricingProductName: pList[0].name,
         currentBcName: "",
         sizeDesc: pList[0].sizeDesc,
+        interpretedSize: applyTerminologyMapping(pList[0].sizeDesc, mappings).interpretedSize,
         proposedName: "",
         matchStatus: "UNMATCHED_SKU",
         reviewDecision: "PENDING",
@@ -277,7 +369,6 @@ export function matchPricingCatalogToBigCommerce(
       continue;
     }
 
-    // Check for duplicate SKUs in Pricing App (with conflicting sizes) or BigCommerce
     const distinctSizes = new Set(
       pList.map((r) => r.sizeDesc.trim()).filter(Boolean)
     );
@@ -286,9 +377,11 @@ export function matchPricingCatalogToBigCommerce(
       items.push({
         bcProductId: bcList[0].bcProductId,
         sku,
+        brandName: (bcList[0].brandName ?? "").trim(),
         pricingProductName: pList[0].name,
         currentBcName: bcList.map((b) => `#${b.bcProductId}: ${b.name}`).join(" | "),
         sizeDesc: Array.from(distinctSizes).join(" / "),
+        interpretedSize: "",
         proposedName: "",
         matchStatus: "AMBIGUOUS_MATCH",
         reviewDecision: "PENDING",
@@ -301,7 +394,7 @@ export function matchPricingCatalogToBigCommerce(
     }
 
     exactMatches++;
-    const evalResult = evaluateProductSizeMatch(bcList[0], pList[0]);
+    const evalResult = evaluateProductSizeMatch(bcList[0], pList[0], mappings);
     items.push(evalResult);
 
     if (evalResult.matchStatus === "READY_TO_UPDATE") readyCount++;

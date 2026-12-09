@@ -15,6 +15,8 @@ import {
   X,
   RotateCcw,
   Link2,
+  Trash2,
+  ArrowUpDown,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -48,13 +50,16 @@ interface SizeSyncItem {
   id: string;
   bcProductId: number | null;
   sku: string;
+  brandName: string;
   pricingProductName: string;
   currentBcName: string;
   sizeDesc: string;
+  interpretedSize: string;
   proposedName: string;
   matchStatus: string;
   reviewDecision: "PENDING" | "APPROVED" | "REJECTED";
   applyStatus: "PENDING" | "SUCCESS" | "FAILED" | "CONFLICT";
+  isExcluded: boolean;
   errorMessage: string | null;
 }
 
@@ -76,6 +81,13 @@ export function SizeSyncWorkspace() {
 
   const [selectedRunId, setSelectedRunId] = React.useState<string | null>(null);
   const [statusFilter, setStatusFilter] = React.useState("all");
+  const [brandFilter, setBrandFilter] = React.useState("all");
+  const [hasSizeInName, setHasSizeInName] = React.useState<"all" | "yes" | "no">("all");
+  const [excludedFilter, setExcludedFilter] = React.useState<"active" | "excluded" | "all">("active");
+  const [sortBy, setSortBy] = React.useState<"matchStatus" | "brandName" | "sku" | "currentBcName">("matchStatus");
+  const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
+  const [brands, setBrands] = React.useState<string[]>([]);
+  const [excludedCount, setExcludedCount] = React.useState(0);
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [page, setPage] = React.useState(1);
@@ -92,6 +104,13 @@ export function SizeSyncWorkspace() {
   const [error, setError] = React.useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
+  const lastClickedIdxRef = React.useRef<number | null>(null);
+  const [excludeConfirm, setExcludeConfirm] = React.useState<{
+    action: "exclude" | "restore";
+    mode: "selected" | "filtered";
+    count: number;
+  } | null>(null);
+  const [excluding, setExcluding] = React.useState(false);
   const [editedProposed, setEditedProposed] = React.useState<
     Record<string, string>
   >({});
@@ -112,6 +131,11 @@ export function SizeSyncWorkspace() {
           page: String(page),
           pageSize: "100",
           status: statusFilter,
+          brand: brandFilter,
+          hasSizeInName,
+          excluded: excludedFilter,
+          sortBy,
+          sortDir,
         });
         if (debouncedSearch) params.set("search", debouncedSearch);
         const targetRunId =
@@ -129,6 +153,8 @@ export function SizeSyncWorkspace() {
         setActiveRun(json.activeRun ?? null);
         setRecentRuns(json.recentRuns ?? []);
         setItems(json.items ?? []);
+        setBrands(json.meta?.brands ?? []);
+        setExcludedCount(json.meta?.excludedCount ?? 0);
         setPagination(
           json.pagination ?? { page: 1, pageSize: 100, total: 0, totalPages: 1 }
         );
@@ -138,7 +164,7 @@ export function SizeSyncWorkspace() {
         setLoading(false);
       }
     },
-    [page, statusFilter, debouncedSearch, selectedRunId]
+    [page, statusFilter, brandFilter, hasSizeInName, excludedFilter, sortBy, sortDir, debouncedSearch, selectedRunId]
   );
 
   React.useEffect(() => {
@@ -218,6 +244,7 @@ export function SizeSyncWorkspace() {
   };
 
   const isItemSelectable = (item: SizeSyncItem) => {
+    if (item.isExcluded) return false;
     if (!item.bcProductId) return false;
     if (item.applyStatus === "SUCCESS") return false;
     if (item.matchStatus === "READY_TO_UPDATE") return true;
@@ -233,6 +260,86 @@ export function SizeSyncWorkspace() {
   const handleSelectAllEligible = () => {
     const eligible = items.filter(isItemSelectable).map((i) => i.id);
     setSelectedIds(new Set(eligible));
+  };
+
+  const handleSelectAllVisible = () => {
+    setSelectedIds(new Set(items.map((i) => i.id)));
+  };
+
+  const handleRowCheckboxClick = (
+    idx: number,
+    itemId: string,
+    shiftKey: boolean
+  ) => {
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      if (shiftKey && lastClickedIdxRef.current !== null) {
+        const start = Math.min(lastClickedIdxRef.current, idx);
+        const end = Math.max(lastClickedIdxRef.current, idx);
+        const shouldSelect = !prev.has(itemId);
+        for (let i = start; i <= end; i++) {
+          const row = items[i];
+          if (!row) continue;
+          if (shouldSelect) next.add(row.id);
+          else next.delete(row.id);
+        }
+      } else {
+        if (next.has(itemId)) next.delete(itemId);
+        else next.add(itemId);
+      }
+      return next;
+    });
+    lastClickedIdxRef.current = idx;
+  };
+
+  const handleExecuteExclude = async () => {
+    if (!activeRun || !excludeConfirm) return;
+    setExcluding(true);
+    setError(null);
+    try {
+      const payload =
+        excludeConfirm.mode === "selected"
+          ? {
+              runId: activeRun.id,
+              action: excludeConfirm.action,
+              itemIds: Array.from(selectedIds),
+            }
+          : {
+              runId: activeRun.id,
+              action: excludeConfirm.action,
+              filters: {
+                status: statusFilter,
+                brand: brandFilter,
+                search: debouncedSearch,
+                hasSizeInName,
+              },
+            };
+
+      const res = await fetch("/api/size-sync/exclude", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to update exclusions");
+      setExcludeConfirm(null);
+      setSelectedIds(new Set());
+      await loadStatus({ skipConnTest: true });
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to update exclusions");
+    } finally {
+      setExcluding(false);
+    }
+  };
+
+  const handleToggleSort = (col: "brandName" | "sku" | "currentBcName" | "matchStatus") => {
+    if (sortBy === col) {
+      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
+    } else {
+      setSortBy(col);
+      setSortDir("asc");
+    }
+    setPage(1);
   };
 
   const runApplyLoop = async (runId: string, jobId: string) => {
@@ -474,72 +581,219 @@ export function SizeSyncWorkspace() {
       )}
 
       {/* Filter & Run Selector Bar */}
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex flex-wrap items-center gap-2">
-          <div className="relative">
-            <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
-            <input
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search SKU, product name, size..."
-              className="h-8 w-60 rounded-md border border-border bg-surface pl-8 pr-3 text-xs"
-            />
+      <div className="space-y-2">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="relative">
+              <Search className="absolute left-2.5 top-1/2 -translate-y-1/2 h-3.5 w-3.5 text-muted-foreground" />
+              <input
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search SKU, brand, product, size..."
+                className="h-8 w-56 rounded-md border border-border bg-surface pl-8 pr-3 text-xs"
+              />
+            </div>
+
+            <select
+              value={brandFilter}
+              onChange={(e) => {
+                setBrandFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs max-w-[180px]"
+            >
+              <option value="all">All Brands</option>
+              <option value="__none__">(No Brand)</option>
+              {brands.map((b) => (
+                <option key={b} value={b}>
+                  {b}
+                </option>
+              ))}
+            </select>
+
+            <select
+              value={statusFilter}
+              onChange={(e) => {
+                setStatusFilter(e.target.value);
+                setPage(1);
+              }}
+              className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
+            >
+              <option value="all">All Statuses</option>
+              <option value="READY_TO_UPDATE">Ready to Update</option>
+              <option value="MANUAL_REVIEW">Manual Review</option>
+              <option value="UP_TO_DATE">Up to Date</option>
+              <option value="MISSING_SIZE">Missing Size</option>
+              <option value="UNMATCHED_SKU">Unmatched SKU</option>
+              <option value="AMBIGUOUS_MATCH">Ambiguous Match</option>
+            </select>
+
+            <select
+              value={hasSizeInName}
+              onChange={(e) => {
+                setHasSizeInName(e.target.value as "all" | "yes" | "no");
+                setPage(1);
+              }}
+              className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
+            >
+              <option value="all">Size in Name: Any</option>
+              <option value="yes">Has Trailing Size</option>
+              <option value="no">No Trailing Size</option>
+            </select>
+
+            <select
+              value={excludedFilter}
+              onChange={(e) => {
+                setExcludedFilter(e.target.value as "active" | "excluded" | "all");
+                setSelectedIds(new Set());
+                setPage(1);
+              }}
+              className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
+            >
+              <option value="active">Active Sync List</option>
+              <option value="excluded">Excluded ({excludedCount})</option>
+              <option value="all">All (Active + Excluded)</option>
+            </select>
+
+            {(search || brandFilter !== "all" || statusFilter !== "all" || hasSizeInName !== "all" || excludedFilter !== "active") && (
+              <Button
+                variant="ghost"
+                size="sm"
+                onClick={() => {
+                  setSearch("");
+                  setDebouncedSearch("");
+                  setBrandFilter("all");
+                  setStatusFilter("all");
+                  setHasSizeInName("all");
+                  setExcludedFilter("active");
+                  setPage(1);
+                }}
+              >
+                Reset Filters
+              </Button>
+            )}
           </div>
 
-          <select
-            value={statusFilter}
-            onChange={(e) => {
-              setStatusFilter(e.target.value);
-              setPage(1);
-            }}
-            className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
-          >
-            <option value="all">All Statuses</option>
-            <option value="READY_TO_UPDATE">Ready to Update</option>
-            <option value="MANUAL_REVIEW">Manual Review</option>
-            <option value="UP_TO_DATE">Up to Date</option>
-            <option value="MISSING_SIZE">Missing Size</option>
-            <option value="UNMATCHED_SKU">Unmatched SKU</option>
-            <option value="AMBIGUOUS_MATCH">Ambiguous Match</option>
-          </select>
-
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={handleSelectAllEligible}
-            disabled={items.length === 0}
-          >
-            Select All Eligible on Page
-          </Button>
-          {selectedIds.size > 0 && (
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={() => setSelectedIds(new Set())}
+          {recentRuns.length > 0 && (
+            <select
+              value={activeRun?.id ?? ""}
+              onChange={(e) => {
+                setSelectedRunId(e.target.value);
+                setPage(1);
+                setSelectedIds(new Set());
+              }}
+              className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
             >
-              Clear Selection
-            </Button>
+              {recentRuns.map((r) => (
+                <option key={r.id} value={r.id}>
+                  Run {formatDateTime(r.createdAt)} ({r.status} &middot;{" "}
+                  {r.appliedCount} applied)
+                </option>
+              ))}
+            </select>
           )}
         </div>
 
-        {recentRuns.length > 0 && (
-          <select
-            value={activeRun?.id ?? ""}
-            onChange={(e) => {
-              setSelectedRunId(e.target.value);
-              setPage(1);
-              setSelectedIds(new Set());
-            }}
-            className="h-8 rounded-md border border-border bg-surface px-2.5 text-xs"
-          >
-            {recentRuns.map((r) => (
-              <option key={r.id} value={r.id}>
-                Run {formatDateTime(r.createdAt)} ({r.status} &middot;{" "}
-                {r.appliedCount} applied)
-              </option>
-            ))}
-          </select>
-        )}
+        {/* Selection & Exclusion Action Bar */}
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-surface px-3 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-2">
+            <span className="text-muted-foreground">
+              Showing <strong>{formatNumber(pagination.total)}</strong> matching item(s)
+              {selectedIds.size > 0 && (
+                <>
+                  {" "}&middot; <strong className="text-primary">{selectedIds.size}</strong> selected
+                </>
+              )}
+            </span>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7"
+              onClick={handleSelectAllEligible}
+              disabled={items.length === 0}
+            >
+              Select Eligible
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-7"
+              onClick={handleSelectAllVisible}
+              disabled={items.length === 0}
+            >
+              Select Page
+            </Button>
+            {selectedIds.size > 0 && (
+              <Button
+                variant="ghost"
+                size="sm"
+                className="h-7"
+                onClick={() => setSelectedIds(new Set())}
+              >
+                Clear
+              </Button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            {excludedFilter === "excluded" ? (
+              <Button
+                variant="outline"
+                size="sm"
+                className="h-7"
+                disabled={selectedIds.size === 0 || excluding}
+                onClick={() =>
+                  setExcludeConfirm({
+                    action: "restore",
+                    mode: "selected",
+                    count: selectedIds.size,
+                  })
+                }
+              >
+                <RotateCcw className="h-3.5 w-3.5" />
+                Restore Selected ({selectedIds.size})
+              </Button>
+            ) : (
+              <>
+                {selectedIds.size > 0 && (
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    className="h-7 text-amber-700 dark:text-amber-400 border-amber-500/40"
+                    disabled={excluding}
+                    onClick={() =>
+                      setExcludeConfirm({
+                        action: "exclude",
+                        mode: "selected",
+                        count: selectedIds.size,
+                      })
+                    }
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                    Remove from Size Sync ({selectedIds.size})
+                  </Button>
+                )}
+                {pagination.total > 0 && (
+                  <Button
+                    variant="ghost"
+                    size="sm"
+                    className="h-7 text-muted-foreground hover:text-amber-700"
+                    disabled={excluding}
+                    onClick={() =>
+                      setExcludeConfirm({
+                        action: "exclude",
+                        mode: "filtered",
+                        count: pagination.total,
+                      })
+                    }
+                  >
+                    Exclude Matching Filters ({pagination.total})
+                  </Button>
+                )}
+              </>
+            )}
+          </div>
+        </div>
       </div>
 
       {/* Review Table */}
@@ -550,10 +804,35 @@ export function SizeSyncWorkspace() {
               <thead className="border-b border-border bg-surface-muted/60 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
                 <tr>
                   <th className="px-3 py-2 w-10">Sel</th>
-                  <th className="px-3 py-2 w-32">SKU</th>
+                  <th className="px-3 py-2 w-28">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort("sku")}
+                      className="flex items-center gap-1 hover:text-foreground cursor-pointer"
+                    >
+                      SKU <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2 w-36">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort("brandName")}
+                      className="flex items-center gap-1 hover:text-foreground cursor-pointer"
+                    >
+                      Brand <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
                   <th className="px-3 py-2">Pricing App Name</th>
-                  <th className="px-3 py-2">Current BigCommerce Name</th>
-                  <th className="px-3 py-2 w-28">Size Desc</th>
+                  <th className="px-3 py-2">
+                    <button
+                      type="button"
+                      onClick={() => handleToggleSort("currentBcName")}
+                      className="flex items-center gap-1 hover:text-foreground cursor-pointer"
+                    >
+                      Current BigCommerce Name <ArrowUpDown className="h-3 w-3" />
+                    </button>
+                  </th>
+                  <th className="px-3 py-2 w-36">Size Desc / Interpreted</th>
                   <th className="px-3 py-2">Proposed Name</th>
                   <th className="px-3 py-2 w-32">Status</th>
                   <th className="px-3 py-2 w-36">Action</th>
@@ -563,7 +842,7 @@ export function SizeSyncWorkspace() {
                 {loading && items.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="px-4 py-12 text-center text-muted-foreground"
                     >
                       Loading size sync preview...
@@ -572,42 +851,44 @@ export function SizeSyncWorkspace() {
                 ) : items.length === 0 ? (
                   <tr>
                     <td
-                      colSpan={8}
+                      colSpan={9}
                       className="px-4 py-12 text-center text-muted-foreground"
                     >
-                      No preview data yet. Click{" "}
-                      <strong>Preview Size Updates</strong> to fetch inventory
-                      from the Genesis Pricing App.
+                      No items match the current filters.
                     </td>
                   </tr>
                 ) : (
-                  items.map((item) => {
-                    const selectable = isItemSelectable(item);
+                  items.map((item, idx) => {
                     const isChecked = selectedIds.has(item.id);
                     const proposedDisplay =
                       editedProposed[item.id] ?? item.proposedName;
 
                     return (
-                      <tr key={item.id} className="hover:bg-surface-muted/40">
+                      <tr
+                        key={item.id}
+                        className={`hover:bg-surface-muted/40 ${
+                          item.isExcluded ? "opacity-60" : ""
+                        }`}
+                      >
                         <td className="px-3 py-2">
                           <input
                             type="checkbox"
-                            disabled={!selectable || applying}
+                            disabled={applying}
                             checked={isChecked}
-                            onChange={() => {
-                              setSelectedIds((prev) => {
-                                const next = new Set(prev);
-                                if (next.has(item.id)) next.delete(item.id);
-                                else next.add(item.id);
-                                return next;
-                              });
-                            }}
+                            onClick={(e) =>
+                              handleRowCheckboxClick(idx, item.id, e.shiftKey)
+                            }
+                            onChange={() => {}}
+                            className="cursor-pointer"
                           />
                         </td>
                         <td className="px-3 py-2 font-mono whitespace-nowrap">
                           {item.sku}
                         </td>
-                        <td className="px-3 py-2 text-muted-foreground max-w-[200px] truncate">
+                        <td className="px-3 py-2 text-muted-foreground max-w-[150px] truncate">
+                          {item.brandName || "—"}
+                        </td>
+                        <td className="px-3 py-2 text-muted-foreground max-w-[180px] truncate">
                           {item.pricingProductName || "—"}
                         </td>
                         <td className="px-3 py-2 max-w-[240px]">
@@ -620,8 +901,16 @@ export function SizeSyncWorkspace() {
                             </div>
                           )}
                         </td>
-                        <td className="px-3 py-2 font-mono font-medium">
-                          {item.sizeDesc || "—"}
+                        <td className="px-3 py-2">
+                          <div className="font-mono font-medium">
+                            {item.sizeDesc || "—"}
+                          </div>
+                          {item.interpretedSize &&
+                            item.interpretedSize !== item.sizeDesc && (
+                              <div className="text-[11px] text-primary font-medium">
+                                &rarr; {item.interpretedSize}
+                              </div>
+                            )}
                         </td>
                         <td className="px-3 py-2 max-w-[260px]">
                           {item.matchStatus === "MANUAL_REVIEW" ? (
@@ -729,6 +1018,59 @@ export function SizeSyncWorkspace() {
             >
               Next <ChevronRight className="h-3.5 w-3.5" />
             </Button>
+          </div>
+        </div>
+      )}
+      {/* Exclude / Restore Confirmation Modal */}
+      {excludeConfirm && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-lg border border-border bg-surface p-5 shadow-xl space-y-3 text-xs">
+            <h3 className="text-sm font-semibold">
+              {excludeConfirm.action === "exclude"
+                ? "Remove Products from Size Sync"
+                : "Restore Products to Size Sync"}
+            </h3>
+            <p className="text-muted-foreground">
+              {excludeConfirm.action === "exclude" ? (
+                <>
+                  You are about to exclude{" "}
+                  <strong>{formatNumber(excludeConfirm.count)}</strong>{" "}
+                  product(s) from this Size Sync run.{" "}
+                  <strong>
+                    No products will be deleted from BigCommerce
+                  </strong>{" "}
+                  — they will simply be hidden from this sync run and skipped
+                  during Apply. You can restore them anytime from the Excluded
+                  filter.
+                </>
+              ) : (
+                <>
+                  Restore <strong>{formatNumber(excludeConfirm.count)}</strong>{" "}
+                  excluded product(s) back to the active Size Sync list?
+                </>
+              )}
+            </p>
+            <div className="flex justify-end gap-2 pt-2">
+              <Button
+                variant="outline"
+                size="sm"
+                disabled={excluding}
+                onClick={() => setExcludeConfirm(null)}
+              >
+                Cancel
+              </Button>
+              <Button
+                variant={excludeConfirm.action === "exclude" ? "destructive" : "default"}
+                size="sm"
+                disabled={excluding}
+                onClick={() => void handleExecuteExclude()}
+              >
+                {excluding && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                {excludeConfirm.action === "exclude"
+                  ? "Confirm Remove from Sync"
+                  : "Confirm Restore"}
+              </Button>
+            </div>
           </div>
         </div>
       )}

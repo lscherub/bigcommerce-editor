@@ -4,26 +4,38 @@ import {
   fetchAllPricingAppSizes,
   PricingAppApiError,
 } from "@/lib/pricing-app/client";
-import { matchPricingCatalogToBigCommerce } from "@/lib/pricing-app/size-matcher";
+import {
+  matchPricingCatalogToBigCommerce,
+  type SizeTerminologyMapping,
+} from "@/lib/pricing-app/size-matcher";
 
 export const dynamic = "force-dynamic";
 
 export async function POST() {
   try {
-    const [pricingRecords, bcProducts] = await Promise.all([
+    const [pricingRecords, bcProducts, termRow] = await Promise.all([
       fetchAllPricingAppSizes(),
       prisma.productCache.findMany({
         select: {
           bcProductId: true,
           sku: true,
           name: true,
+          brandName: true,
         },
+      }),
+      prisma.appSetting.findUnique({
+        where: { key: "size_sync_terminology" },
       }),
     ]);
 
+    const mappings: SizeTerminologyMapping[] = Array.isArray(termRow?.valueJson)
+      ? (termRow.valueJson as unknown as SizeTerminologyMapping[])
+      : [];
+
     const { items, stats } = matchPricingCatalogToBigCommerce(
       pricingRecords,
-      bcProducts
+      bcProducts,
+      mappings
     );
 
     const run = await prisma.sizeSyncRun.create({
@@ -48,13 +60,16 @@ export async function POST() {
           runId: run.id,
           bcProductId: it.bcProductId,
           sku: it.sku,
+          brandName: it.brandName,
           pricingProductName: it.pricingProductName,
           currentBcName: it.currentBcName,
           sizeDesc: it.sizeDesc,
+          interpretedSize: it.interpretedSize,
           proposedName: it.proposedName,
           matchStatus: it.matchStatus,
           reviewDecision: it.reviewDecision,
           applyStatus: "PENDING",
+          isExcluded: false,
           errorMessage: it.reason ?? null,
         })),
       });

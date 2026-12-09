@@ -30,6 +30,8 @@ import {
   SlidersHorizontal,
   Trash2,
   ImageOff,
+  AlertTriangle,
+  Loader2,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -256,6 +258,49 @@ export function SpreadsheetEditor() {
   // Bulk apply controls
   const [bulkField, setBulkField] = React.useState<string>("price");
   const [bulkValue, setBulkValue] = React.useState<string>("");
+
+  // Excel-style rectangular cell range selection
+  const [cellRange, setCellRange] = React.useState<{
+    anchorRow: number;
+    anchorColId: string;
+    focusRow: number;
+    focusColId: string;
+  } | null>(null);
+  const cellRangeRef = React.useRef(cellRange);
+  const isDraggingRangeRef = React.useRef(false);
+  const [copyToast, setCopyToast] = React.useState<string | null>(null);
+
+  // Bulk Product Deletion state
+  const [deleteModalOpen, setDeleteModalOpen] = React.useState(false);
+  const [deleteScope, setDeleteScope] = React.useState<"selected" | "filtered">("selected");
+  const [deleteLoadingPreview, setDeleteLoadingPreview] = React.useState(false);
+  const [deletePreview, setDeletePreview] = React.useState<{
+    totalCount: number;
+    productIds: number[];
+    sample: Array<{ bcProductId: number; name: string; sku: string; brandName: string | null }>;
+  } | null>(null);
+  const [deleteConfirmed, setDeleteConfirmed] = React.useState(false);
+  const [deleting, setDeleting] = React.useState(false);
+  const [deleteProgress, setDeleteProgress] = React.useState<{
+    processed: number;
+    total: number;
+    succeededIds: number[];
+    failed: Array<{ bcProductId: number; name: string; sku: string; error: string }>;
+  } | null>(null);
+  const [deleteError, setDeleteError] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const stopDrag = () => {
+      isDraggingRangeRef.current = false;
+    };
+    window.addEventListener("mouseup", stopDrag);
+    return () => window.removeEventListener("mouseup", stopDrag);
+  }, []);
+
+  React.useEffect(() => {
+    cellRangeRef.current = cellRange;
+    gridApiRef.current?.refreshCells({ suppressFlash: true });
+  }, [cellRange]);
 
   React.useEffect(() => {
     const t = setTimeout(() => {
@@ -887,6 +932,212 @@ export function SpreadsheetEditor() {
     }
   }, [recordPendingChange]);
 
+  const isCellInRange = React.useCallback(
+    (rowIndex: number | null | undefined, colId: string | undefined) => {
+      const range = cellRangeRef.current;
+      const api = gridApiRef.current;
+      if (!range || !api || rowIndex == null || !colId) return false;
+      const cols = api.getAllDisplayedColumns();
+      const c1 = cols.findIndex((c) => c.getColId() === range.anchorColId);
+      const c2 = cols.findIndex((c) => c.getColId() === range.focusColId);
+      const cIdx = cols.findIndex((c) => c.getColId() === colId);
+      if (c1 < 0 || c2 < 0 || cIdx < 0) return false;
+      const minR = Math.min(range.anchorRow, range.focusRow);
+      const maxR = Math.max(range.anchorRow, range.focusRow);
+      const minC = Math.min(c1, c2);
+      const maxC = Math.max(c1, c2);
+      return rowIndex >= minR && rowIndex <= maxR && cIdx >= minC && cIdx <= maxC;
+    },
+    []
+  );
+
+  const handleCopyRange = React.useCallback(
+    async (e: React.KeyboardEvent<HTMLDivElement>) => {
+      const api = gridApiRef.current;
+      if (!api) return;
+      const activeTag = document.activeElement?.tagName.toLowerCase();
+      if (activeTag === "input" || activeTag === "textarea") return;
+      if (api.getEditingCells().length > 0) return;
+      const nativeSel = window.getSelection()?.toString();
+      if (nativeSel) return;
+
+      const range = cellRangeRef.current;
+      const focused = api.getFocusedCell();
+      const cols = api.getAllDisplayedColumns().filter((c) => Boolean(c.getColDef().field));
+
+      let minR = 0;
+      let maxR = 0;
+      let minC = 0;
+      let maxC = 0;
+
+      if (range) {
+        const c1 = cols.findIndex((c) => c.getColId() === range.anchorColId);
+        const c2 = cols.findIndex((c) => c.getColId() === range.focusColId);
+        if (c1 < 0 || c2 < 0) return;
+        minR = Math.min(range.anchorRow, range.focusRow);
+        maxR = Math.max(range.anchorRow, range.focusRow);
+        minC = Math.min(c1, c2);
+        maxC = Math.max(c1, c2);
+      } else if (focused) {
+        const cIdx = cols.findIndex((c) => c.getColId() === focused.column.getColId());
+        if (cIdx < 0) return;
+        minR = maxR = focused.rowIndex;
+        minC = maxC = cIdx;
+      } else {
+        return;
+      }
+
+      e.preventDefault();
+      const lines: string[] = [];
+      for (let r = minR; r <= maxR; r++) {
+        const node = api.getDisplayedRowAtIndex(r);
+        const rowData = node?.data as unknown as Record<string, unknown> | undefined;
+        const cells: string[] = [];
+        for (let c = minC; c <= maxC; c++) {
+          const col = cols[c];
+          const field = col.getColDef().field;
+          if (!rowData || !field) {
+            cells.push("");
+            continue;
+          }
+          const raw = rowData[field];
+          if (raw === null || raw === undefined) {
+            cells.push("");
+          } else if (field === "categoryIds" && Array.isArray(raw)) {
+            cells.push(raw.join(", "));
+          } else if (typeof raw === "boolean") {
+            cells.push(raw ? "TRUE" : "FALSE");
+          } else {
+            cells.push(String(raw).replace(/\t/g, " ").replace(/\r?\n/g, " "));
+          }
+        }
+        lines.push(cells.join("\t"));
+      }
+
+      const tsv = lines.join("\n");
+      try {
+        await navigator.clipboard.writeText(tsv);
+        const rowCount = maxR - minR + 1;
+        const colCount = maxC - minC + 1;
+        setCopyToast(`Copied ${rowCount}×${colCount} cell${rowCount * colCount > 1 ? "s" : ""}`);
+        setTimeout(() => setCopyToast(null), 2000);
+      } catch {
+        // ignore clipboard permission error
+      }
+    },
+    []
+  );
+
+  const openDeleteModal = async (scope: "selected" | "filtered") => {
+    setDeleteScope(scope);
+    setDeleteModalOpen(true);
+    setDeleteLoadingPreview(true);
+    setDeletePreview(null);
+    setDeleteConfirmed(false);
+    setDeleteProgress(null);
+    setDeleteError(null);
+
+    try {
+      const selectedRows = gridApiRef.current?.getSelectedRows() ?? [];
+      const selectedProductIds = Array.from(
+        new Set(
+          selectedRows
+            .filter((r) => r.entityType === "product")
+            .map((r) => r.bcProductId)
+        )
+      );
+
+      if (scope === "selected" && selectedProductIds.length === 0) {
+        throw new Error("Select at least one product row to delete.");
+      }
+
+      const res = await fetch("/api/products/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(
+          scope === "selected"
+            ? { mode: "preview", productIds: selectedProductIds }
+            : {
+                mode: "preview",
+                filters: {
+                  search: debouncedSearch,
+                  brandId,
+                  visibility,
+                  imageFilter,
+                },
+              }
+        ),
+      });
+      const json = await res.json();
+      if (!res.ok) throw new Error(json.error || "Failed to preview deletion");
+      setDeletePreview(json);
+    } catch (err) {
+      setDeleteError(
+        err instanceof Error ? err.message : "Failed to preview deletion"
+      );
+    } finally {
+      setDeleteLoadingPreview(false);
+    }
+  };
+
+  const executeBulkDelete = async (targetIds: number[]) => {
+    if (targetIds.length === 0) return;
+    setDeleting(true);
+    setDeleteError(null);
+    const total = targetIds.length;
+    let processed = 0;
+    const succeededIds: number[] = [];
+    const failed: Array<{
+      bcProductId: number;
+      name: string;
+      sku: string;
+      error: string;
+    }> = [];
+
+    setDeleteProgress({ processed: 0, total, succeededIds: [], failed: [] });
+
+    try {
+      for (let i = 0; i < targetIds.length; i += 10) {
+        const chunk = targetIds.slice(i, i + 10);
+        const res = await fetch("/api/products/delete", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ mode: "execute", productIds: chunk }),
+        });
+        const json = await res.json();
+        if (!res.ok) {
+          for (const id of chunk) {
+            failed.push({
+              bcProductId: id,
+              name: `Product #${id}`,
+              sku: "",
+              error: json.error || "Batch delete failed",
+            });
+          }
+        } else {
+          succeededIds.push(...(json.succeededIds ?? []));
+          failed.push(...(json.failed ?? []));
+        }
+        processed += chunk.length;
+        setDeleteProgress({
+          processed,
+          total,
+          succeededIds: [...succeededIds],
+          failed: [...failed],
+        });
+      }
+
+      if (succeededIds.length > 0) {
+        gridApiRef.current?.deselectAll();
+        await fetchProducts();
+      }
+    } catch (err) {
+      setDeleteError(err instanceof Error ? err.message : "Deletion failed");
+    } finally {
+      setDeleting(false);
+    }
+  };
+
   // Excel Clipboard Paste handler (TSV from Excel/Sheets)
   const handleGridPaste = React.useCallback(
     (e: React.ClipboardEvent<HTMLDivElement>) => {
@@ -1062,6 +1313,44 @@ export function SpreadsheetEditor() {
         if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "d") {
           e.preventDefault();
           handleFillDown();
+          return;
+        }
+        if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "c") {
+          void handleCopyRange(e);
+          return;
+        }
+        if (
+          e.shiftKey &&
+          ["ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight"].includes(e.key)
+        ) {
+          const api = gridApiRef.current;
+          const activeTag = document.activeElement?.tagName.toLowerCase();
+          if (
+            !api ||
+            activeTag === "input" ||
+            activeTag === "textarea" ||
+            api.getEditingCells().length > 0
+          ) {
+            return;
+          }
+          const range = cellRangeRef.current;
+          if (!range) return;
+          e.preventDefault();
+          const cols = api.getAllDisplayedColumns().filter((c) => Boolean(c.getColDef().field));
+          const colIdx = cols.findIndex((c) => c.getColId() === range.focusColId);
+          if (colIdx < 0) return;
+          const maxRow = Math.max(0, api.getDisplayedRowCount() - 1);
+          let nextRow = range.focusRow;
+          let nextColIdx = colIdx;
+          if (e.key === "ArrowUp") nextRow = Math.max(0, nextRow - 1);
+          if (e.key === "ArrowDown") nextRow = Math.min(maxRow, nextRow + 1);
+          if (e.key === "ArrowLeft") nextColIdx = Math.max(0, nextColIdx - 1);
+          if (e.key === "ArrowRight") nextColIdx = Math.min(cols.length - 1, nextColIdx + 1);
+          setCellRange({
+            ...range,
+            focusRow: nextRow,
+            focusColId: cols[nextColIdx].getColId(),
+          });
         }
       }}
     >
@@ -1130,6 +1419,22 @@ export function SpreadsheetEditor() {
             <Layers className="h-3.5 w-3.5" />
             Variants {includeVariants ? "On" : "Off"}
           </Button>
+
+          {(debouncedSearch ||
+            brandId !== "all" ||
+            visibility !== "all" ||
+            imageFilter !== "all") && (
+            <Button
+              variant="outline"
+              size="sm"
+              className="text-red-600 border-red-500/40 hover:bg-red-500/10"
+              onClick={() => void openDeleteModal("filtered")}
+              title="Delete all products matching the current filters"
+            >
+              <Trash2 className="h-3.5 w-3.5" />
+              Delete Matching ({formatNumber(pagination.total)})
+            </Button>
+          )}
         </div>
 
         <div className="flex flex-wrap items-center gap-1.5 relative">
@@ -1356,6 +1661,33 @@ export function SpreadsheetEditor() {
                     Apply
                   </Button>
                 </div>
+                <div className="flex items-center gap-1.5 border-l border-border pl-2">
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    className="h-7"
+                    onClick={() => gridApiRef.current?.deselectAll()}
+                  >
+                    Clear Selection
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="destructive"
+                    className="h-7"
+                    onClick={() => void openDeleteModal("selected")}
+                  >
+                    <Trash2 className="h-3 w-3" />
+                    Delete Selected
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="h-7 text-red-600 border-red-500/40 hover:bg-red-500/10"
+                    onClick={() => void openDeleteModal("filtered")}
+                  >
+                    Delete Matching Filters
+                  </Button>
+                </div>
               </>
             )}
           </div>
@@ -1383,6 +1715,45 @@ export function SpreadsheetEditor() {
               sortable: true,
               filter: true,
               resizable: true,
+              cellClassRules: {
+                "bg-sky-500/15 ring-1 ring-inset ring-sky-500/50": (params) =>
+                  isCellInRange(params.node?.rowIndex, params.column?.getColId()),
+              },
+            }}
+            onCellMouseDown={(e) => {
+              const mouseEvt = e.event as MouseEvent | undefined;
+              if (!mouseEvt || mouseEvt.button !== 0) return;
+              if (!e.colDef.field || e.rowIndex == null) return;
+              const targetEl = mouseEvt.target as HTMLElement | null;
+              if (targetEl?.closest("button, input, select, a")) return;
+
+              const colId = e.column.getColId();
+              if (mouseEvt.shiftKey && cellRangeRef.current) {
+                setCellRange({
+                  ...cellRangeRef.current,
+                  focusRow: e.rowIndex,
+                  focusColId: colId,
+                });
+              } else {
+                setCellRange({
+                  anchorRow: e.rowIndex,
+                  anchorColId: colId,
+                  focusRow: e.rowIndex,
+                  focusColId: colId,
+                });
+                isDraggingRangeRef.current = true;
+              }
+            }}
+            onCellMouseOver={(e) => {
+              if (!isDraggingRangeRef.current || e.rowIndex == null || !e.colDef.field) {
+                return;
+              }
+              const colId = e.column.getColId();
+              setCellRange((prev) =>
+                prev
+                  ? { ...prev, focusRow: e.rowIndex!, focusColId: colId }
+                  : null
+              );
             }}
             rowSelection={{
               mode: "multiRow",
@@ -1431,6 +1802,11 @@ export function SpreadsheetEditor() {
             <option value={100}>100 / page</option>
             <option value={250}>250 / page</option>
           </select>
+          {copyToast && (
+            <Badge variant="primary" className="ml-2">
+              {copyToast}
+            </Badge>
+          )}
         </div>
 
         <div className="flex items-center gap-1.5">
@@ -1512,6 +1888,156 @@ export function SpreadsheetEditor() {
           void fetchProducts();
         }}
       />
+
+      {/* Bulk Delete Confirmation & Results Modal */}
+      {deleteModalOpen && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-lg rounded-lg border border-border bg-surface p-5 shadow-xl space-y-4 text-xs">
+            <div className="flex items-center gap-2 text-red-600 dark:text-red-400">
+              <AlertTriangle className="h-5 w-5 shrink-0" />
+              <h3 className="text-sm font-semibold">
+                {deleteScope === "selected"
+                  ? "Delete Selected BigCommerce Products"
+                  : "Delete Products Matching Current Filters"}
+              </h3>
+            </div>
+
+            {deleteLoadingPreview ? (
+              <div className="flex items-center gap-2 py-6 justify-center text-muted-foreground">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                <span>Calculating affected products...</span>
+              </div>
+            ) : deleteError ? (
+              <div className="rounded border border-red-500/30 bg-red-500/10 p-3 text-red-700 dark:text-red-400">
+                {deleteError}
+              </div>
+            ) : deleteProgress ? (
+              <div className="space-y-3">
+                <div className="flex justify-between font-medium">
+                  <span>
+                    {deleting
+                      ? `Deleting products (${deleteProgress.processed}/${deleteProgress.total})...`
+                      : "Deletion Complete"}
+                  </span>
+                  <span>
+                    <strong className="text-emerald-600">
+                      {deleteProgress.succeededIds.length} deleted
+                    </strong>
+                    {deleteProgress.failed.length > 0 && (
+                      <>
+                        {" "}&middot;{" "}
+                        <strong className="text-red-600">
+                          {deleteProgress.failed.length} failed
+                        </strong>
+                      </>
+                    )}
+                  </span>
+                </div>
+                <div className="h-2 w-full overflow-hidden rounded-full bg-border">
+                  <div
+                    className="h-full bg-red-600 transition-all duration-200"
+                    style={{
+                      width: `${Math.round(
+                        (deleteProgress.processed / Math.max(1, deleteProgress.total)) * 100
+                      )}%`,
+                    }}
+                  />
+                </div>
+                {deleteProgress.failed.length > 0 && (
+                  <div className="max-h-40 overflow-y-auto rounded border border-red-500/30 bg-red-500/5 p-2 space-y-1">
+                    {deleteProgress.failed.map((f) => (
+                      <div key={f.bcProductId} className="text-[11px] text-red-700 dark:text-red-400">
+                        <strong>{f.name}</strong> ({f.sku || `#${f.bcProductId}`}): {f.error}
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </div>
+            ) : deletePreview ? (
+              <div className="space-y-3">
+                <p className="text-muted-foreground">
+                  This will{" "}
+                  <strong className="text-red-600 dark:text-red-400">
+                    permanently delete {formatNumber(deletePreview.totalCount)} product(s)
+                  </strong>{" "}
+                  from BigCommerce and remove them from the local cache.
+                  {deleteScope === "filtered" &&
+                    " This applies to the full filtered dataset, not just the current page."}
+                </p>
+
+                {deletePreview.sample.length > 0 && (
+                  <div className="max-h-44 overflow-y-auto rounded border border-border bg-background divide-y divide-border">
+                    {deletePreview.sample.map((p) => (
+                      <div key={p.bcProductId} className="px-3 py-1.5 flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{p.name}</span>
+                        <span className="font-mono text-[11px] text-muted-foreground shrink-0">
+                          {p.sku || `#${p.bcProductId}`}
+                        </span>
+                      </div>
+                    ))}
+                    {deletePreview.totalCount > deletePreview.sample.length && (
+                      <div className="px-3 py-1.5 text-[11px] text-muted-foreground text-center">
+                        ...and {formatNumber(deletePreview.totalCount - deletePreview.sample.length)} more product(s)
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {deletePreview.totalCount > 0 && (
+                  <label className="flex items-start gap-2 rounded border border-red-500/30 bg-red-500/5 p-2.5 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={deleteConfirmed}
+                      onChange={(e) => setDeleteConfirmed(e.target.checked)}
+                      className="mt-0.5"
+                    />
+                    <span>
+                      I confirm I want to permanently delete these{" "}
+                      <strong>{formatNumber(deletePreview.totalCount)}</strong>{" "}
+                      product(s) from BigCommerce.
+                    </span>
+                  </label>
+                )}
+              </div>
+            ) : null}
+
+            <div className="flex justify-end gap-2 pt-2 border-t border-border">
+              {deleteProgress && deleteProgress.failed.length > 0 && !deleting && (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  onClick={() =>
+                    void executeBulkDelete(
+                      deleteProgress.failed.map((f) => f.bcProductId)
+                    )
+                  }
+                >
+                  Retry Failed ({deleteProgress.failed.length})
+                </Button>
+              )}
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={deleting}
+                onClick={() => setDeleteModalOpen(false)}
+              >
+                {deleteProgress ? "Close" : "Cancel"}
+              </Button>
+              {!deleteProgress && deletePreview && deletePreview.totalCount > 0 && (
+                <Button
+                  size="sm"
+                  variant="destructive"
+                  disabled={!deleteConfirmed || deleting}
+                  onClick={() => void executeBulkDelete(deletePreview.productIds)}
+                >
+                  {deleting && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+                  Permanently Delete ({formatNumber(deletePreview.totalCount)})
+                </Button>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

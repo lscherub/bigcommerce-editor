@@ -18,6 +18,7 @@ import {
   type ImageOutputFormat,
   type ImageProcessingSettings,
 } from "@/lib/image-processing/types";
+import type { SizeTerminologyMapping } from "@/lib/pricing-app/size-matcher";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 
 interface HealthResponse {
@@ -88,14 +89,20 @@ export default function SettingsPage() {
   const [prefsSavedMsg, setPrefsSavedMsg] = React.useState<string | null>(null);
   const [savingImgPrefs, setSavingImgPrefs] = React.useState(false);
   const [imgPrefsSavedMsg, setImgPrefsSavedMsg] = React.useState<string | null>(null);
+  const [terminology, setTerminology] = React.useState<SizeTerminologyMapping[]>([]);
+  const [termCode, setTermCode] = React.useState("");
+  const [termReplacement, setTermReplacement] = React.useState("");
+  const [editingTermId, setEditingTermId] = React.useState<string | null>(null);
+  const [savingTerm, setSavingTerm] = React.useState(false);
 
   const loadAll = React.useCallback(async () => {
     setLoadingHealth(true);
     try {
-      const [hRes, sRes, pRes] = await Promise.all([
+      const [hRes, sRes, pRes, tRes] = await Promise.all([
         fetch("/api/health", { cache: "no-store" }),
         fetch("/api/sync/status", { cache: "no-store" }),
         fetch("/api/preferences", { cache: "no-store" }),
+        fetch("/api/size-sync/terminology", { cache: "no-store" }),
       ]);
       if (hRes.ok) {
         setHealth(await hRes.json());
@@ -116,6 +123,10 @@ export default function SettingsPage() {
             },
           });
         }
+      }
+      if (tRes.ok) {
+        const tJson = await tRes.json();
+        setTerminology(tJson.mappings ?? []);
       }
     } finally {
       setLoadingHealth(false);
@@ -149,6 +160,47 @@ export default function SettingsPage() {
       if (res.ok) setImgPrefsSavedMsg("Image processing settings saved.");
     } finally {
       setSavingImgPrefs(false);
+    }
+  };
+
+  const handleSaveTerminology = async (mapping?: Partial<SizeTerminologyMapping>) => {
+    const code = (mapping?.code ?? termCode).trim();
+    const replacement = (mapping?.replacement ?? termReplacement).trim();
+    if (!code || !replacement) return;
+    setSavingTerm(true);
+    try {
+      const res = await fetch("/api/size-sync/terminology", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          id: mapping?.id ?? editingTermId ?? undefined,
+          code,
+          replacement,
+          enabled: mapping?.enabled ?? true,
+        }),
+      });
+      if (res.ok) {
+        const json = await res.json();
+        setTerminology(json.mappings ?? []);
+        if (!mapping) {
+          setTermCode("");
+          setTermReplacement("");
+          setEditingTermId(null);
+        }
+      }
+    } finally {
+      setSavingTerm(false);
+    }
+  };
+
+  const handleDeleteTerminology = async (id: string) => {
+    const res = await fetch(
+      `/api/size-sync/terminology?id=${encodeURIComponent(id)}`,
+      { method: "DELETE" }
+    );
+    if (res.ok) {
+      const json = await res.json();
+      setTerminology(json.mappings ?? []);
     }
   };
 
@@ -684,6 +736,127 @@ export default function SettingsPage() {
           {imgPrefsSavedMsg && (
             <div className="text-emerald-600 dark:text-emerald-400">
               {imgPrefsSavedMsg}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Size Sync Terminology */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Size Sync Terminology</CardTitle>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              Define how Pricing App size abbreviations (e.g.{" "}
+              <code className="font-mono">60VCP</code>) are displayed in
+              proposed BigCommerce product names (e.g.{" "}
+              <code className="font-mono">60 Veggie Capsules</code>). Regenerate
+              Size Sync preview after changing mappings.
+            </p>
+          </div>
+        </CardHeader>
+        <CardContent className="space-y-4 text-xs">
+          <div className="flex flex-wrap items-end gap-2">
+            <div className="space-y-1">
+              <label className="font-medium block">Code</label>
+              <input
+                value={termCode}
+                onChange={(e) => setTermCode(e.target.value)}
+                placeholder="e.g. VCP"
+                className="h-8 w-32 rounded border border-border bg-background px-2 font-mono uppercase"
+              />
+            </div>
+            <div className="space-y-1 flex-1 min-w-[200px]">
+              <label className="font-medium block">Replacement Text</label>
+              <input
+                value={termReplacement}
+                onChange={(e) => setTermReplacement(e.target.value)}
+                placeholder="e.g. Veggie Capsules"
+                className="h-8 w-full rounded border border-border bg-background px-2"
+              />
+            </div>
+            <Button
+              size="sm"
+              disabled={savingTerm || !termCode.trim() || !termReplacement.trim()}
+              onClick={() => void handleSaveTerminology()}
+            >
+              {editingTermId ? "Update Mapping" : "Add Mapping"}
+            </Button>
+            {editingTermId && (
+              <Button
+                size="sm"
+                variant="ghost"
+                onClick={() => {
+                  setEditingTermId(null);
+                  setTermCode("");
+                  setTermReplacement("");
+                }}
+              >
+                Cancel
+              </Button>
+            )}
+          </div>
+
+          {terminology.length === 0 ? (
+            <p className="text-muted-foreground py-2">
+              No terminology mappings configured yet. Unrecognized size
+              descriptions are preserved exactly as supplied by the Pricing App.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded border border-border">
+              <table className="w-full text-xs">
+                <thead className="border-b border-border bg-surface-muted/60 text-left text-[11px] uppercase tracking-wider text-muted-foreground">
+                  <tr>
+                    <th className="px-3 py-2 w-20">Enabled</th>
+                    <th className="px-3 py-2 w-32">Code</th>
+                    <th className="px-3 py-2">Replacement</th>
+                    <th className="px-3 py-2 w-36 text-right">Actions</th>
+                  </tr>
+                </thead>
+                <tbody className="divide-y divide-border">
+                  {terminology.map((m) => (
+                    <tr key={m.id} className="hover:bg-surface-muted/40">
+                      <td className="px-3 py-2">
+                        <input
+                          type="checkbox"
+                          checked={m.enabled}
+                          onChange={(e) =>
+                            void handleSaveTerminology({
+                              ...m,
+                              enabled: e.target.checked,
+                            })
+                          }
+                          className="cursor-pointer"
+                        />
+                      </td>
+                      <td className="px-3 py-2 font-mono font-semibold">
+                        {m.code}
+                      </td>
+                      <td className="px-3 py-2">{m.replacement}</td>
+                      <td className="px-3 py-2 text-right space-x-2">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setEditingTermId(m.id);
+                            setTermCode(m.code);
+                            setTermReplacement(m.replacement);
+                          }}
+                          className="text-primary hover:underline cursor-pointer"
+                        >
+                          Edit
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleDeleteTerminology(m.id)}
+                          className="text-red-600 hover:underline cursor-pointer"
+                        >
+                          Delete
+                        </button>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
             </div>
           )}
         </CardContent>

@@ -10,6 +10,11 @@ export async function GET(req: NextRequest) {
     const { searchParams } = new URL(req.url);
     const runIdParam = searchParams.get("runId");
     const statusFilter = searchParams.get("status") ?? "all";
+    const brandFilter = searchParams.get("brand") ?? "all";
+    const hasSizeInName = searchParams.get("hasSizeInName") ?? "all";
+    const excludedFilter = searchParams.get("excluded") ?? "active"; // "active" | "excluded" | "all"
+    const sortBy = searchParams.get("sortBy") ?? "matchStatus";
+    const sortDir = searchParams.get("sortDir") === "desc" ? "desc" : "asc";
     const search = searchParams.get("search")?.trim() ?? "";
     const page = Math.max(
       1,
@@ -35,32 +40,69 @@ export async function GET(req: NextRequest) {
 
     let items: unknown[] = [];
     let totalItems = 0;
+    let brands: string[] = [];
+    let excludedCount = 0;
 
     if (activeRun) {
       const where: Prisma.SizeSyncItemWhereInput = { runId: activeRun.id };
+      if (excludedFilter === "active") {
+        where.isExcluded = false;
+      } else if (excludedFilter === "excluded") {
+        where.isExcluded = true;
+      }
       if (statusFilter !== "all") {
         where.matchStatus = statusFilter;
+      }
+      if (brandFilter !== "all") {
+        where.brandName = brandFilter === "__none__" ? "" : brandFilter;
+      }
+      if (hasSizeInName === "yes") {
+        where.currentBcName = { endsWith: ")" };
+      } else if (hasSizeInName === "no") {
+        where.NOT = { currentBcName: { endsWith: ")" } };
       }
       if (search) {
         where.OR = [
           { sku: { contains: search, mode: "insensitive" } },
           { currentBcName: { contains: search, mode: "insensitive" } },
           { pricingProductName: { contains: search, mode: "insensitive" } },
+          { brandName: { contains: search, mode: "insensitive" } },
           { sizeDesc: { contains: search, mode: "insensitive" } },
+          { interpretedSize: { contains: search, mode: "insensitive" } },
         ];
       }
 
-      const [count, rows] = await Promise.all([
+      const orderBy: Prisma.SizeSyncItemOrderByWithRelationInput[] =
+        sortBy === "brandName"
+          ? [{ brandName: sortDir }, { sku: "asc" }]
+          : sortBy === "sku"
+            ? [{ sku: sortDir }]
+            : sortBy === "currentBcName"
+              ? [{ currentBcName: sortDir }]
+              : [{ matchStatus: sortDir }, { sku: "asc" }];
+
+      const [count, rows, brandGroups, exCount] = await Promise.all([
         prisma.sizeSyncItem.count({ where }),
         prisma.sizeSyncItem.findMany({
           where,
-          orderBy: [{ matchStatus: "asc" }, { sku: "asc" }],
+          orderBy,
           skip: (page - 1) * pageSize,
           take: pageSize,
+        }),
+        prisma.sizeSyncItem.findMany({
+          where: { runId: activeRun.id, brandName: { not: "" } },
+          distinct: ["brandName"],
+          select: { brandName: true },
+          orderBy: { brandName: "asc" },
+        }),
+        prisma.sizeSyncItem.count({
+          where: { runId: activeRun.id, isExcluded: true },
         }),
       ]);
       totalItems = count;
       items = rows;
+      brands = brandGroups.map((b) => b.brandName);
+      excludedCount = exCount;
     }
 
     return NextResponse.json({
@@ -68,6 +110,10 @@ export async function GET(req: NextRequest) {
       activeRun,
       recentRuns,
       items,
+      meta: {
+        brands,
+        excludedCount,
+      },
       pagination: {
         page,
         pageSize,

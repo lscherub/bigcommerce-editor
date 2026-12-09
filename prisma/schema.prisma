@@ -351,13 +351,16 @@ model SizeSyncItem {
   runId              String
   bcProductId        Int?
   sku                String      @default("")
+  brandName          String      @default("")
   pricingProductName String      @default("")
   currentBcName      String      @default("")
   sizeDesc           String      @default("")
+  interpretedSize    String      @default("")
   proposedName       String      @default("")
   matchStatus        String
   reviewDecision     String      @default("PENDING")
   applyStatus        String      @default("PENDING")
+  isExcluded         Boolean     @default(false)
   errorMessage       String?
   createdAt          DateTime    @default(now())
   updatedAt          DateTime    @updatedAt
@@ -366,4 +369,6 @@ model SizeSyncItem {
 
   @@index([runId, matchStatus])
   @@index([runId, sku])
+  @@index([runId, isExcluded])
+  @@index([runId, brandName])
 }

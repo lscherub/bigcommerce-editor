@@ -71,6 +71,12 @@ export async function updateProduct(
   return res.data;
 }
 
+export async function deleteProduct(productId: number): Promise<void> {
+  await bcFetch<void>(`/catalog/products/${productId}`, {
+    method: "DELETE",
+  });
+}
+
 export async function updateVariant(
   productId: number,
   variantId: number,
