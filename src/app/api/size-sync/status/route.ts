@@ -44,7 +44,11 @@ export async function GET(req: NextRequest) {
     let excludedCount = 0;
 
     if (activeRun) {
-      const where: Prisma.SizeSyncItemWhereInput = { runId: activeRun.id };
+      // Only surface items tied to an actual BigCommerce product (never Pricing App-only rows)
+      const where: Prisma.SizeSyncItemWhereInput = {
+        runId: activeRun.id,
+        bcProductId: { not: null },
+      };
       if (excludedFilter === "active") {
         where.isExcluded = false;
       } else if (excludedFilter === "excluded") {
@@ -90,13 +94,13 @@ export async function GET(req: NextRequest) {
           take: pageSize,
         }),
         prisma.sizeSyncItem.findMany({
-          where: { runId: activeRun.id, brandName: { not: "" } },
+          where: { runId: activeRun.id, bcProductId: { not: null }, brandName: { not: "" } },
           distinct: ["brandName"],
           select: { brandName: true },
           orderBy: { brandName: "asc" },
         }),
         prisma.sizeSyncItem.count({
-          where: { runId: activeRun.id, isExcluded: true },
+          where: { runId: activeRun.id, bcProductId: { not: null }, isExcluded: true },
         }),
       ]);
       totalItems = count;

@@ -311,16 +311,19 @@ export function matchPricingCatalogToBigCommerce(
 ): {
   items: SizeMatchEvaluation[];
   stats: {
+    totalBcProducts: number;
     totalPricingRecords: number;
     exactMatches: number;
     readyCount: number;
     upToDateCount: number;
     manualReviewCount: number;
     unmatchedCount: number;
+    unmatchedPricingCount: number;
     missingSizeCount: number;
     ambiguousCount: number;
   };
 } {
+  // Index BigCommerce products by exact string SKU (preserving leading zeros)
   const bcBySku = new Map<string, BcProductSummaryForSize[]>();
   for (const p of bcProducts) {
     const sku = p.sku.trim();
@@ -330,6 +333,7 @@ export function matchPricingCatalogToBigCommerce(
     bcBySku.set(sku, list);
   }
 
+  // Index Pricing App inventory by exact string SKU (preserving leading zeros)
   const pricingBySku = new Map<string, PricingAppRecord[]>();
   for (const r of pricingRecords) {
     const sku = r.sku.trim();
@@ -344,28 +348,18 @@ export function matchPricingCatalogToBigCommerce(
   let readyCount = 0;
   let upToDateCount = 0;
   let manualReviewCount = 0;
-  let unmatchedCount = 0;
+  let unmatchedBcCount = 0;
   let missingSizeCount = 0;
   let ambiguousCount = 0;
 
-  for (const [sku, pList] of pricingBySku.entries()) {
-    const bcList = bcBySku.get(sku) ?? [];
+  // Iterate over BigCommerce as the primary dataset and take the intersection
+  // with Pricing App inventory. Pricing App-only SKUs never become SizeSyncItems.
+  for (const [sku, bcList] of bcBySku.entries()) {
+    const pList = pricingBySku.get(sku) ?? [];
 
-    if (bcList.length === 0) {
-      unmatchedCount++;
-      items.push({
-        bcProductId: null,
-        sku,
-        brandName: "",
-        pricingProductName: pList[0].name,
-        currentBcName: "",
-        sizeDesc: pList[0].sizeDesc,
-        interpretedSize: applyTerminologyMapping(pList[0].sizeDesc, mappings).interpretedSize,
-        proposedName: "",
-        matchStatus: "UNMATCHED_SKU",
-        reviewDecision: "PENDING",
-        reason: "No BigCommerce product with this exact SKU.",
-      });
+    if (pList.length === 0) {
+      // BigCommerce product has no matching SKU in Pricing App: count for diagnostics only
+      unmatchedBcCount += bcList.length;
       continue;
     }
 
@@ -403,15 +397,22 @@ export function matchPricingCatalogToBigCommerce(
     else if (evalResult.matchStatus === "MISSING_SIZE") missingSizeCount++;
   }
 
+  let unmatchedPricingCount = 0;
+  for (const sku of pricingBySku.keys()) {
+    if (!bcBySku.has(sku)) unmatchedPricingCount++;
+  }
+
   return {
     items,
     stats: {
+      totalBcProducts: bcProducts.length,
       totalPricingRecords: pricingRecords.length,
       exactMatches,
       readyCount,
       upToDateCount,
       manualReviewCount,
-      unmatchedCount,
+      unmatchedCount: unmatchedBcCount,
+      unmatchedPricingCount,
       missingSizeCount,
       ambiguousCount,
     },

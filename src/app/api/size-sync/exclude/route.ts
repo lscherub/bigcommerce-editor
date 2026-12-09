@@ -33,7 +33,10 @@ export async function POST(req: NextRequest) {
     const { runId, action, itemIds, filters } = parsed.data;
     const isExcluded = action === "exclude";
 
-    const where: Prisma.SizeSyncItemWhereInput = { runId };
+    const where: Prisma.SizeSyncItemWhereInput = {
+      runId,
+      bcProductId: { not: null },
+    };
 
     if (itemIds && itemIds.length > 0) {
       where.id = { in: itemIds };

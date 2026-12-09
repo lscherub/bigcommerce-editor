@@ -566,7 +566,7 @@ export function SizeSyncWorkspace() {
             value={activeRun.manualReviewCount}
             tone="text-amber-600 dark:text-amber-400"
           />
-          <KpiCard label="Unmatched SKUs" value={activeRun.unmatchedCount} />
+          <KpiCard label="Unmatched BC SKUs" value={activeRun.unmatchedCount} />
           <KpiCard label="Missing Size" value={activeRun.missingSizeCount} />
           <KpiCard
             label="Ambiguous"
