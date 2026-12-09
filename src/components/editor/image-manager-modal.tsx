@@ -13,9 +13,22 @@ import {
   CheckCircle2,
   XCircle,
   RefreshCw,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  ImageStudioModal,
+  type ImageStudioSaveResult,
+  type ImageStudioTarget,
+} from "@/components/image-studio/image-studio-modal";
+import {
+  convertImageFile,
+  extractDroppedImages,
+  extractPastedImages,
+  isSupportedImageFile,
+  loadImageProcessingSettings,
+} from "@/lib/image-processing/convert";
 
 interface BcImageRecord {
   bcImageId: number;
@@ -42,6 +55,10 @@ type GalleryItem =
       kind: "new";
       key: string;
       file: File;
+      originalFile?: File;
+      originalFilename?: string;
+      outputFormat?: string;
+      conversionWarning?: string;
       previewUrl: string;
       uploadStatus?: "PENDING" | "UPLOADING" | "SUCCESS" | "FAILED";
       uploadError?: string | null;
@@ -79,6 +96,10 @@ export function ImageManagerModal({
   const [draggedIdx, setDraggedIdx] = React.useState<number | null>(null);
   const [fileDragActive, setFileDragActive] = React.useState(false);
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [studioState, setStudioState] = React.useState<{
+    itemKey: string;
+    target: ImageStudioTarget;
+  } | null>(null);
   const [confirmRemoveOpen, setConfirmRemoveOpen] = React.useState(false);
   const [pendingRemoveKeys, setPendingRemoveKeys] = React.useState<string[]>(
     []
@@ -130,19 +151,47 @@ export function ImageManagerModal({
     }
   }, [open, productId, loadImages]);
 
-  const addFiles = (fileList: FileList | File[]) => {
-    const valid = Array.from(fileList).filter((f) =>
-      f.type.startsWith("image/")
-    );
-    if (valid.length === 0) return;
-    const newItems: GalleryItem[] = valid.map((file) => ({
-      kind: "new",
-      key: `new-${file.name}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      uploadStatus: "PENDING",
-    }));
-    setItems((prev) => [...prev, ...newItems]);
+  const addFiles = async (fileList: FileList | File[]) => {
+    const valid = Array.from(fileList).filter((f) => isSupportedImageFile(f));
+    if (valid.length === 0) {
+      setError("No supported image files found (JPEG, PNG, WebP, GIF, AVIF).");
+      return;
+    }
+    setError(null);
+    const settings = await loadImageProcessingSettings();
+    const newItems: GalleryItem[] = [];
+    const warnings: string[] = [];
+
+    for (const rawFile of valid) {
+      try {
+        const converted = await convertImageFile(rawFile, settings);
+        if (converted.warning) warnings.push(converted.warning);
+        newItems.push({
+          kind: "new",
+          key: `new-${converted.file.name}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          file: converted.file,
+          originalFile: settings.preserveOriginalFiles ? rawFile : undefined,
+          originalFilename: converted.originalFilename,
+          outputFormat: converted.outputFormat,
+          conversionWarning: converted.warning,
+          previewUrl: URL.createObjectURL(converted.file),
+          uploadStatus: "PENDING",
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Failed to process "${rawFile.name}"`
+        );
+      }
+    }
+
+    if (warnings.length > 0) {
+      setError(warnings.join(" "));
+    }
+    if (newItems.length > 0) {
+      setItems((prev) => [...prev, ...newItems]);
+    }
   };
 
   const handleReorderDrop = (targetIdx: number) => {
@@ -264,6 +313,12 @@ export function ImageManagerModal({
           fd.append("productId", String(productId));
           fd.append("files", it.file);
           fd.append("isThumbnail_0", String(idx === 0));
+          if (it.originalFilename) {
+            fd.append("originalFilename_0", it.originalFilename);
+          }
+          if (it.outputFormat) {
+            fd.append("outputFormat_0", it.outputFormat);
+          }
 
           const res = await fetch("/api/images", { method: "POST", body: fd });
           const json = await res.json();
@@ -411,18 +466,35 @@ export function ImageManagerModal({
         <div
           className="flex-1 overflow-y-auto p-4 space-y-4 text-xs"
           onDragOver={(e) => {
-            if (e.dataTransfer.types.includes("Files")) {
+            if (
+              e.dataTransfer.types.includes("Files") ||
+              e.dataTransfer.types.includes("text/uri-list") ||
+              e.dataTransfer.types.includes("text/html")
+            ) {
               e.preventDefault();
               setFileDragActive(true);
             }
           }}
           onDragLeave={() => setFileDragActive(false)}
           onDrop={(e) => {
-            if (e.dataTransfer.files?.length) {
+            if (
+              e.dataTransfer.files?.length ||
+              e.dataTransfer.types.includes("text/uri-list") ||
+              e.dataTransfer.types.includes("text/html")
+            ) {
               e.preventDefault();
               setFileDragActive(false);
-              addFiles(e.dataTransfer.files);
+              void extractDroppedImages(e.dataTransfer).then(({ files, errors }) => {
+                if (errors.length > 0) setError(errors.join(" "));
+                if (files.length > 0) void addFiles(files);
+              });
             }
+          }}
+          onPaste={(e) => {
+            void extractPastedImages(e.clipboardData).then(({ files, errors }) => {
+              if (errors.length > 0) setError(errors.join(" "));
+              if (files.length > 0) void addFiles(files);
+            });
           }}
         >
           {/* Upload Dropzone */}
@@ -441,7 +513,7 @@ export function ImageManagerModal({
               accept="image/*"
               className="hidden"
               onChange={(e) => {
-                if (e.target.files?.length) addFiles(e.target.files);
+                if (e.target.files?.length) void addFiles(e.target.files);
                 e.target.value = "";
               }}
             />
@@ -574,20 +646,51 @@ export function ImageManagerModal({
                         alt=""
                         className="h-full w-full object-contain p-2"
                       />
-                      <button
-                        type="button"
-                        onClick={() =>
-                          setPreviewUrl(
-                            item.kind === "existing"
-                              ? item.zoomUrl
-                              : item.previewUrl
-                          )
-                        }
-                        className="absolute top-2 right-2 rounded bg-black/60 p-1 text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                        title="Preview larger"
-                      >
-                        <Eye className="h-3.5 w-3.5" />
-                      </button>
+                      <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (item.kind === "existing") {
+                              setStudioState({
+                                itemKey: item.key,
+                                target: {
+                                  mode: "existing",
+                                  filename: `product-${productId}-img-${item.bcImageId}.webp`,
+                                  imageUrl: item.zoomUrl || item.previewUrl,
+                                  bcImageId: item.bcImageId,
+                                },
+                              });
+                            } else {
+                              setStudioState({
+                                itemKey: item.key,
+                                target: {
+                                  mode: "new",
+                                  filename: item.originalFilename || item.file.name,
+                                  file: item.originalFile || item.file,
+                                },
+                              });
+                            }
+                          }}
+                          className="rounded bg-primary/90 p-1 text-white hover:bg-primary cursor-pointer"
+                          title="Edit in Image Studio"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setPreviewUrl(
+                              item.kind === "existing"
+                                ? item.zoomUrl
+                                : item.previewUrl
+                            )
+                          }
+                          className="rounded bg-black/60 p-1 text-white cursor-pointer"
+                          title="Preview larger"
+                        >
+                          <Eye className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
 
                       {/* Upload Progress / Status Overlay */}
                       {item.kind === "new" && item.uploadStatus === "UPLOADING" && (
@@ -715,6 +818,64 @@ export function ImageManagerModal({
           </div>
         </div>
       )}
+      {/* Integrated Image Studio */}
+      <ImageStudioModal
+        open={Boolean(studioState)}
+        target={studioState?.target ?? null}
+        onClose={() => setStudioState(null)}
+        onSave={async (result: ImageStudioSaveResult) => {
+          if (!studioState || !productId) return;
+          if (studioState.target.mode === "new") {
+            setItems((prev) =>
+              prev.map((it) => {
+                if (it.key !== studioState.itemKey || it.kind !== "new") return it;
+                URL.revokeObjectURL(it.previewUrl);
+                return {
+                  ...it,
+                  file: result.file,
+                  outputFormat: result.outputFormat,
+                  previewUrl: URL.createObjectURL(result.file),
+                };
+              })
+            );
+            return;
+          }
+
+          // Existing BigCommerce image: upload edited version first
+          const fd = new FormData();
+          fd.append("productId", String(productId));
+          fd.append("files", result.file);
+          fd.append("outputFormat_0", result.outputFormat);
+          const existingIdx = items.findIndex((i) => i.key === studioState.itemKey);
+          if (result.saveMode === "replace" && existingIdx === 0) {
+            fd.append("isThumbnail_0", "true");
+          }
+
+          const uploadRes = await fetch("/api/images", {
+            method: "POST",
+            body: fd,
+          });
+          const uploadJson = await uploadRes.json();
+          if (!uploadRes.ok) {
+            throw new Error(uploadJson.error || "Failed to upload edited image");
+          }
+
+          if (result.saveMode === "replace" && result.bcImageId) {
+            await fetch("/api/images", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "delete",
+                productId,
+                imageId: result.bcImageId,
+              }),
+            });
+          }
+
+          await loadImages(productId);
+          onSaved();
+        }}
+      />
     </div>
   );
 }

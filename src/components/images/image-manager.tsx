@@ -17,9 +17,22 @@ import {
   Eye,
   ChevronLeft,
   ChevronRight,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  ImageStudioModal,
+  type ImageStudioSaveResult,
+  type ImageStudioTarget,
+} from "@/components/image-studio/image-studio-modal";
+import {
+  convertImageFile,
+  extractDroppedImages,
+  extractPastedImages,
+  isSupportedImageFile,
+  loadImageProcessingSettings,
+} from "@/lib/image-processing/convert";
 
 interface ImageRecord {
   bcImageId: number;
@@ -44,6 +57,9 @@ interface ProductSummary {
 interface QueuedFile {
   id: string;
   file: File;
+  originalFile?: File;
+  originalFilename?: string;
+  outputFormat?: string;
   previewUrl: string;
   description: string;
 }
@@ -73,6 +89,12 @@ export function VisualImageManager() {
 
   // Modals
   const [previewUrl, setPreviewUrl] = React.useState<string | null>(null);
+  const [studioState, setStudioState] = React.useState<{
+    kind: "queued" | "existing";
+    queuedId?: string;
+    img?: ImageRecord;
+    target: ImageStudioTarget;
+  } | null>(null);
   const [deleteTarget, setDeleteTarget] = React.useState<ImageRecord | null>(
     null
   );
@@ -180,17 +202,43 @@ export function VisualImageManager() {
     }
   };
 
-  const enqueueFiles = (fileList: FileList | File[]) => {
-    const valid = Array.from(fileList).filter((f) =>
-      f.type.startsWith("image/")
-    );
-    const items: QueuedFile[] = valid.map((file) => ({
-      id: `${file.name}-${file.size}-${Math.random().toString(36).slice(2)}`,
-      file,
-      previewUrl: URL.createObjectURL(file),
-      description: "",
-    }));
-    setQueuedFiles((prev) => [...prev, ...items]);
+  const enqueueFiles = async (fileList: FileList | File[]) => {
+    const valid = Array.from(fileList).filter((f) => isSupportedImageFile(f));
+    if (valid.length === 0) {
+      setError("No supported image files found (JPEG, PNG, WebP, GIF, AVIF).");
+      return;
+    }
+    setError(null);
+    const settings = await loadImageProcessingSettings();
+    const items: QueuedFile[] = [];
+    const warnings: string[] = [];
+
+    for (const rawFile of valid) {
+      try {
+        const converted = await convertImageFile(rawFile, settings);
+        if (converted.warning) warnings.push(converted.warning);
+        items.push({
+          id: `${converted.file.name}-${converted.file.size}-${Math.random().toString(36).slice(2)}`,
+          file: converted.file,
+          originalFile: settings.preserveOriginalFiles ? rawFile : undefined,
+          originalFilename: converted.originalFilename,
+          outputFormat: converted.outputFormat,
+          previewUrl: URL.createObjectURL(converted.file),
+          description: "",
+        });
+      } catch (err) {
+        setError(
+          err instanceof Error
+            ? err.message
+            : `Failed to process "${rawFile.name}"`
+        );
+      }
+    }
+
+    if (warnings.length > 0) setError(warnings.join(" "));
+    if (items.length > 0) {
+      setQueuedFiles((prev) => [...prev, ...items]);
+    }
   };
 
   const handleUploadQueued = async () => {
@@ -203,6 +251,12 @@ export function VisualImageManager() {
       queuedFiles.forEach((q, idx) => {
         fd.append("files", q.file);
         fd.append(`description_${idx}`, q.description);
+        if (q.originalFilename) {
+          fd.append(`originalFilename_${idx}`, q.originalFilename);
+        }
+        if (q.outputFormat) {
+          fd.append(`outputFormat_${idx}`, q.outputFormat);
+        }
       });
 
       const res = await fetch("/api/images", { method: "POST", body: fd });
@@ -276,7 +330,15 @@ export function VisualImageManager() {
   }, [copyOpen, copySearch, selectedProductId]);
 
   return (
-    <div className="flex h-full overflow-hidden">
+    <div
+      className="flex h-full overflow-hidden"
+      onPaste={(e) => {
+        void extractPastedImages(e.clipboardData).then(({ files, errors }) => {
+          if (errors.length > 0) setError(errors.join(" "));
+          if (files.length > 0) void enqueueFiles(files);
+        });
+      }}
+    >
       {/* Left Panel: Searchable Product List */}
       <aside className="w-80 shrink-0 border-r border-border bg-surface flex flex-col">
         <div className="p-3 border-b border-border space-y-2">
@@ -455,9 +517,10 @@ export function VisualImageManager() {
               onDrop={(e) => {
                 e.preventDefault();
                 setDragActive(false);
-                if (e.dataTransfer.files?.length) {
-                  enqueueFiles(e.dataTransfer.files);
-                }
+                void extractDroppedImages(e.dataTransfer).then(({ files, errors }) => {
+                  if (errors.length > 0) setError(errors.join(" "));
+                  if (files.length > 0) void enqueueFiles(files);
+                });
               }}
               onClick={() => fileInputRef.current?.click()}
               className={`rounded-lg border-2 border-dashed p-5 text-center cursor-pointer transition-colors ${
@@ -473,7 +536,7 @@ export function VisualImageManager() {
                 accept="image/*"
                 className="hidden"
                 onChange={(e) => {
-                  if (e.target.files?.length) enqueueFiles(e.target.files);
+                  if (e.target.files?.length) void enqueueFiles(e.target.files);
                   e.target.value = "";
                 }}
               />
@@ -531,6 +594,24 @@ export function VisualImageManager() {
                           alt={q.file.name}
                           className="h-full w-full object-contain"
                         />
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setStudioState({
+                              kind: "queued",
+                              queuedId: q.id,
+                              target: {
+                                mode: "new",
+                                filename: q.originalFilename || q.file.name,
+                                file: q.originalFile || q.file,
+                              },
+                            })
+                          }
+                          className="absolute top-1 left-1 rounded-full bg-primary/90 p-1 text-white hover:bg-primary cursor-pointer"
+                          title="Edit in Image Studio"
+                        >
+                          <Sparkles className="h-3 w-3" />
+                        </button>
                         <button
                           type="button"
                           onClick={() => {
@@ -624,16 +705,37 @@ export function VisualImageManager() {
                             <Star className="h-3 w-3 fill-current" /> Primary
                           </Badge>
                         )}
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setPreviewUrl(img.urlZoom || img.urlStandard)
-                          }
-                          className="absolute top-2 right-2 rounded-md bg-black/60 p-1.5 text-white opacity-0 group-hover:opacity-100 transition-opacity cursor-pointer"
-                          title="Preview full size"
-                        >
-                          <Eye className="h-3.5 w-3.5" />
-                        </button>
+                        <div className="absolute top-2 right-2 flex items-center gap-1 opacity-0 group-hover:opacity-100 transition-opacity">
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setStudioState({
+                                kind: "existing",
+                                img,
+                                target: {
+                                  mode: "existing",
+                                  filename: `${selectedProduct.sku || selectedProduct.bcProductId}-${img.bcImageId}.webp`,
+                                  imageUrl: img.urlZoom || img.urlStandard,
+                                  bcImageId: img.bcImageId,
+                                },
+                              })
+                            }
+                            className="rounded-md bg-primary/90 p-1.5 text-white hover:bg-primary cursor-pointer"
+                            title="Edit in Image Studio"
+                          >
+                            <Sparkles className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setPreviewUrl(img.urlZoom || img.urlStandard)
+                            }
+                            className="rounded-md bg-black/60 p-1.5 text-white cursor-pointer"
+                            title="Preview full size"
+                          >
+                            <Eye className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
                       </div>
 
                       <div className="p-3 space-y-2.5 text-xs flex-1 flex flex-col justify-between">
@@ -853,6 +955,71 @@ export function VisualImageManager() {
           </div>
         </div>
       )}
+      {/* Integrated Image Studio */}
+      <ImageStudioModal
+        open={Boolean(studioState)}
+        target={studioState?.target ?? null}
+        onClose={() => setStudioState(null)}
+        onSave={async (result: ImageStudioSaveResult) => {
+          if (!studioState) return;
+          if (studioState.kind === "queued" && studioState.queuedId) {
+            setQueuedFiles((prev) =>
+              prev.map((q) => {
+                if (q.id !== studioState.queuedId) return q;
+                URL.revokeObjectURL(q.previewUrl);
+                return {
+                  ...q,
+                  file: result.file,
+                  outputFormat: result.outputFormat,
+                  previewUrl: URL.createObjectURL(result.file),
+                };
+              })
+            );
+            return;
+          }
+
+          if (studioState.kind === "existing" && selectedProductId) {
+            const fd = new FormData();
+            fd.append("productId", String(selectedProductId));
+            fd.append("files", result.file);
+            fd.append("outputFormat_0", result.outputFormat);
+            if (result.saveMode === "replace" && studioState.img?.isThumbnail) {
+              fd.append("isThumbnail_0", "true");
+            }
+            if (studioState.img?.description) {
+              fd.append("description_0", studioState.img.description);
+            }
+
+            const uploadRes = await fetch("/api/images", {
+              method: "POST",
+              body: fd,
+            });
+            const uploadJson = await uploadRes.json();
+            if (!uploadRes.ok) {
+              throw new Error(uploadJson.error || "Failed to upload edited image");
+            }
+
+            if (result.saveMode === "replace" && result.bcImageId) {
+              const delRes = await fetch("/api/images", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({
+                  action: "delete",
+                  productId: selectedProductId,
+                  imageId: result.bcImageId,
+                }),
+              });
+              if (delRes.ok) {
+                const delJson = await delRes.json();
+                syncGalleryState(delJson.images ?? [], selectedProductId);
+                return;
+              }
+            }
+
+            syncGalleryState(uploadJson.images ?? [], selectedProductId);
+          }
+        }}
+      />
     </div>
   );
 }

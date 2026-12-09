@@ -13,6 +13,11 @@ import {
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  DEFAULT_IMAGE_PROCESSING_SETTINGS,
+  type ImageOutputFormat,
+  type ImageProcessingSettings,
+} from "@/lib/image-processing/types";
 import { formatDateTime, formatNumber } from "@/lib/utils";
 
 interface HealthResponse {
@@ -68,13 +73,21 @@ export default function SettingsPage() {
     totalProducts: number;
   } | null>(null);
   const [syncError, setSyncError] = React.useState<string | null>(null);
-  const [prefs, setPrefs] = React.useState({
+  const [prefs, setPrefs] = React.useState<{
+    defaultPageSize: number;
+    syncBatchSize: number;
+    skipConflictsByDefault: boolean;
+    imageProcessing: ImageProcessingSettings;
+  }>({
     defaultPageSize: 100,
     syncBatchSize: 50,
     skipConflictsByDefault: true,
+    imageProcessing: { ...DEFAULT_IMAGE_PROCESSING_SETTINGS },
   });
   const [savingPrefs, setSavingPrefs] = React.useState(false);
   const [prefsSavedMsg, setPrefsSavedMsg] = React.useState<string | null>(null);
+  const [savingImgPrefs, setSavingImgPrefs] = React.useState(false);
+  const [imgPrefsSavedMsg, setImgPrefsSavedMsg] = React.useState<string | null>(null);
 
   const loadAll = React.useCallback(async () => {
     setLoadingHealth(true);
@@ -92,7 +105,17 @@ export default function SettingsPage() {
       }
       if (pRes.ok) {
         const pJson = await pRes.json();
-        if (pJson.preferences) setPrefs(pJson.preferences);
+        if (pJson.preferences) {
+          setPrefs({
+            defaultPageSize: pJson.preferences.defaultPageSize ?? 100,
+            syncBatchSize: pJson.preferences.syncBatchSize ?? 50,
+            skipConflictsByDefault: pJson.preferences.skipConflictsByDefault ?? true,
+            imageProcessing: {
+              ...DEFAULT_IMAGE_PROCESSING_SETTINGS,
+              ...(pJson.preferences.imageProcessing ?? {}),
+            },
+          });
+        }
       }
     } finally {
       setLoadingHealth(false);
@@ -111,6 +134,21 @@ export default function SettingsPage() {
       if (res.ok) setPrefsSavedMsg("Preferences saved.");
     } finally {
       setSavingPrefs(false);
+    }
+  };
+
+  const handleSaveImgPrefs = async () => {
+    setSavingImgPrefs(true);
+    setImgPrefsSavedMsg(null);
+    try {
+      const res = await fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ imageProcessing: prefs.imageProcessing }),
+      });
+      if (res.ok) setImgPrefsSavedMsg("Image processing settings saved.");
+    } finally {
+      setSavingImgPrefs(false);
     }
   };
 
@@ -427,6 +465,225 @@ export default function SettingsPage() {
           {prefsSavedMsg && (
             <div className="md:col-span-3 text-emerald-600 dark:text-emerald-400">
               {prefsSavedMsg}
+            </div>
+          )}
+        </CardContent>
+      </Card>
+
+      {/* Image Processing Settings */}
+      <Card>
+        <CardHeader>
+          <div>
+            <CardTitle>Image Processing Settings</CardTitle>
+            <p className="text-[11px] text-muted-foreground mt-0.5">
+              Automatically convert product images before uploading to BigCommerce.
+            </p>
+          </div>
+          <Button
+            size="sm"
+            variant="outline"
+            disabled={savingImgPrefs}
+            onClick={() => void handleSaveImgPrefs()}
+          >
+            {savingImgPrefs ? "Saving..." : "Save Image Settings"}
+          </Button>
+        </CardHeader>
+        <CardContent className="space-y-4 text-xs">
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
+            <div className="space-y-1">
+              <label className="font-medium block">Default Output Format</label>
+              <select
+                value={prefs.imageProcessing.defaultFormat}
+                onChange={(e) =>
+                  setPrefs((p) => ({
+                    ...p,
+                    imageProcessing: {
+                      ...p.imageProcessing,
+                      defaultFormat: e.target.value as ImageOutputFormat,
+                    },
+                  }))
+                }
+                className="h-8 w-full rounded border border-border bg-background px-2"
+              >
+                <option value="webp">WebP (Recommended — smallest &amp; transparency)</option>
+                <option value="jpeg">JPEG (Universal, no transparency)</option>
+                <option value="png">PNG (Lossless, larger files)</option>
+              </select>
+              <p className="text-[11px] text-muted-foreground">
+                WebP provides smaller files with full transparency support.
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium block">
+                Image Quality ({prefs.imageProcessing.quality}%)
+              </label>
+              <input
+                type="range"
+                min={10}
+                max={100}
+                value={prefs.imageProcessing.quality}
+                onChange={(e) =>
+                  setPrefs((p) => ({
+                    ...p,
+                    imageProcessing: {
+                      ...p.imageProcessing,
+                      quality: Number(e.target.value),
+                    },
+                  }))
+                }
+                className="w-full accent-primary mt-2"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Applied to WebP and JPEG exports (default 85%).
+              </p>
+            </div>
+
+            <div className="space-y-1">
+              <label className="font-medium block">
+                JPEG Flattening Background
+              </label>
+              <div className="flex items-center gap-2">
+                <input
+                  type="color"
+                  value={prefs.imageProcessing.jpegBackgroundColor}
+                  onChange={(e) =>
+                    setPrefs((p) => ({
+                      ...p,
+                      imageProcessing: {
+                        ...p.imageProcessing,
+                        jpegBackgroundColor: e.target.value,
+                      },
+                    }))
+                  }
+                  className="h-8 w-12 rounded border border-border bg-background p-0.5 cursor-pointer"
+                />
+                <input
+                  type="text"
+                  value={prefs.imageProcessing.jpegBackgroundColor}
+                  onChange={(e) =>
+                    setPrefs((p) => ({
+                      ...p,
+                      imageProcessing: {
+                        ...p.imageProcessing,
+                        jpegBackgroundColor: e.target.value,
+                      },
+                    }))
+                  }
+                  className="h-8 flex-1 rounded border border-border bg-background px-2 font-mono"
+                />
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Fill color when transparent images are converted to JPEG.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-4 pt-2 border-t border-border">
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prefs.imageProcessing.preserveTransparency}
+                  onChange={(e) =>
+                    setPrefs((p) => ({
+                      ...p,
+                      imageProcessing: {
+                        ...p.imageProcessing,
+                        preserveTransparency: e.target.checked,
+                      },
+                    }))
+                  }
+                />
+                <span className="font-medium">
+                  Preserve transparency when format supports it (WebP / PNG)
+                </span>
+              </label>
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prefs.imageProcessing.preserveOriginalFiles}
+                  onChange={(e) =>
+                    setPrefs((p) => ({
+                      ...p,
+                      imageProcessing: {
+                        ...p.imageProcessing,
+                        preserveOriginalFiles: e.target.checked,
+                      },
+                    }))
+                  }
+                />
+                <span className="font-medium">
+                  Preserve original source files during editing &amp; processing
+                </span>
+              </label>
+            </div>
+
+            <div className="space-y-2">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={prefs.imageProcessing.preserveOriginalDimensions}
+                  onChange={(e) =>
+                    setPrefs((p) => ({
+                      ...p,
+                      imageProcessing: {
+                        ...p.imageProcessing,
+                        preserveOriginalDimensions: e.target.checked,
+                      },
+                    }))
+                  }
+                />
+                <span className="font-medium">
+                  Preserve original image dimensions (disable automatic resizing)
+                </span>
+              </label>
+
+              {!prefs.imageProcessing.preserveOriginalDimensions && (
+                <div className="flex items-center gap-2 pl-5">
+                  <label className="text-muted-foreground">Max Width:</label>
+                  <input
+                    type="number"
+                    min={64}
+                    max={10000}
+                    value={prefs.imageProcessing.maxWidth}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        imageProcessing: {
+                          ...p.imageProcessing,
+                          maxWidth: Number(e.target.value) || 2048,
+                        },
+                      }))
+                    }
+                    className="h-7 w-20 rounded border border-border bg-background px-2 font-mono"
+                  />
+                  <label className="text-muted-foreground">Max Height:</label>
+                  <input
+                    type="number"
+                    min={64}
+                    max={10000}
+                    value={prefs.imageProcessing.maxHeight}
+                    onChange={(e) =>
+                      setPrefs((p) => ({
+                        ...p,
+                        imageProcessing: {
+                          ...p.imageProcessing,
+                          maxHeight: Number(e.target.value) || 2048,
+                        },
+                      }))
+                    }
+                    className="h-7 w-20 rounded border border-border bg-background px-2 font-mono"
+                  />
+                  <span className="text-[11px] text-muted-foreground">px</span>
+                </div>
+              )}
+            </div>
+          </div>
+
+          {imgPrefsSavedMsg && (
+            <div className="text-emerald-600 dark:text-emerald-400">
+              {imgPrefsSavedMsg}
             </div>
           )}
         </CardContent>

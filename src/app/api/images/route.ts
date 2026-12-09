@@ -159,9 +159,16 @@ export async function POST(req: NextRequest) {
       });
 
       const uploaded = [];
+      const uploadNotes: string[] = [];
       for (let i = 0; i < files.length; i++) {
         const file = files[i];
         const description = String(formData.get(`description_${i}`) ?? "");
+        const originalFilename = String(
+          formData.get(`originalFilename_${i}`) ?? file.name
+        );
+        const outputFormat = String(
+          formData.get(`outputFormat_${i}`) ?? ""
+        );
         const isThumbnail =
           existingCount === 0 && i === 0
             ? true
@@ -173,6 +180,11 @@ export async function POST(req: NextRequest) {
           description: description || undefined,
         });
         uploaded.push(img);
+        uploadNotes.push(
+          outputFormat
+            ? `${originalFilename} -> ${file.name} (${outputFormat.toUpperCase()})`
+            : file.name
+        );
       }
 
       const images = await syncProductImagesCache(productId);
@@ -181,7 +193,7 @@ export async function POST(req: NextRequest) {
           bcProductId: productId,
           entityType: "image",
           fieldName: "image_upload",
-          newValue: `Uploaded ${uploaded.length} image(s)`,
+          newValue: `Uploaded ${uploaded.length} image(s): ${uploadNotes.join(", ")}`.slice(0, 500),
           status: "SUCCESS",
         },
       });

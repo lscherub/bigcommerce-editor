@@ -226,7 +226,16 @@ export function SpreadsheetEditor() {
   const [showViewsMenu, setShowViewsMenu] = React.useState(false);
   const [savedViews, setSavedViews] = React.useState<SavedViewRecord[]>([]);
   const [newViewName, setNewViewName] = React.useState("");
-  const [hiddenCols, setHiddenCols] = React.useState<Record<string, boolean>>({
+  const [prefs, setPrefs] = React.useState<{
+    defaultPageSize: number;
+    syncBatchSize: number;
+    skipConflictsByDefault: boolean;
+    columnVisibility: Record<string, boolean>;
+  } | null>(null);
+  const [prefsLoaded, setPrefsLoaded] = React.useState(false);
+  const userModifiedColsRef = React.useRef(false);
+
+  const DEFAULT_HIDDEN_COLS: Record<string, boolean> = {
     retailPrice: true,
     salePrice: true,
     width: true,
@@ -238,7 +247,11 @@ export function SpreadsheetEditor() {
     customUrl: true,
     inventoryWarningLevel: true,
     sortOrder: true,
-  });
+  };
+
+  const [hiddenCols, setHiddenCols] = React.useState<Record<string, boolean>>(
+    { ...DEFAULT_HIDDEN_COLS }
+  );
 
   // Bulk apply controls
   const [bulkField, setBulkField] = React.useState<string>("price");
@@ -295,6 +308,31 @@ export function SpreadsheetEditor() {
     }
   }, []);
 
+  const loadPrefs = React.useCallback(async () => {
+    try {
+      const res = await fetch("/api/preferences", { cache: "no-store" });
+      if (res.ok) {
+        const json = await res.json();
+        if (json.preferences) {
+          setPrefs(json.preferences);
+          const persisted = json.preferences.columnVisibility ?? {};
+          // Merge defaults with persisted visibility: persisted overrides defaults,
+          // but any column not in persisted keeps its default.
+          const merged: Record<string, boolean> = { ...DEFAULT_HIDDEN_COLS };
+          for (const [field, hidden] of Object.entries(persisted)) {
+            merged[field] = Boolean(hidden);
+          }
+          userModifiedColsRef.current = false;
+          setHiddenCols(merged);
+        }
+      }
+    } catch {
+      // ignore non-critical prefs load error
+    } finally {
+      setPrefsLoaded(true);
+    }
+  }, []);
+
   React.useEffect(() => {
     void fetchProducts();
   }, [fetchProducts]);
@@ -302,6 +340,27 @@ export function SpreadsheetEditor() {
   React.useEffect(() => {
     void loadViews();
   }, [loadViews]);
+
+  React.useEffect(() => {
+    void loadPrefs();
+  }, [loadPrefs]);
+
+  React.useEffect(() => {
+    if (!prefsLoaded || !userModifiedColsRef.current) return;
+    const handle = setTimeout(() => {
+      const payload = {
+        columnVisibility: hiddenCols,
+      };
+      void fetch("/api/preferences", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      }).then((res) => {
+        if (res.ok) res.json().then((j) => setPrefs(j.preferences)).catch(() => {});
+      }).catch(() => {});
+    }, 300);
+    return () => clearTimeout(handle);
+  }, [hiddenCols, prefsLoaded]);
 
   const rows = React.useMemo(() => {
     const baseRows = flattenProductsToRows(products, includeVariants);
@@ -419,7 +478,7 @@ export function SpreadsheetEditor() {
     const productOnlyEditable = (params: { data?: GridRow }) =>
       params.data?.entityType === "product";
 
-    return [
+    const defs = [
       {
         headerName: "",
         field: "thumbnailUrl",
@@ -514,7 +573,7 @@ export function SpreadsheetEditor() {
         editable: productOnlyEditable,
         cellEditor: "agSelectCellEditor",
         cellEditorParams: { values: ["", ...brandNames] },
-        onCellValueChanged: (e) => {
+        onCellValueChanged: (e: any) => {
           if (!e.data) return;
           const matched = brands.find((b) => b.name === e.newValue);
           recordPendingChange(
@@ -532,7 +591,7 @@ export function SpreadsheetEditor() {
         width: 95,
         editable: true,
         cellDataType: "number",
-        valueParser: (p) =>
+        valueParser: (p: any) =>
           p.newValue === "" || p.newValue == null ? null : Number(p.newValue),
         cellClassRules: dirtyRule,
       },
@@ -542,7 +601,7 @@ export function SpreadsheetEditor() {
         width: 95,
         editable: true,
         cellDataType: "number",
-        valueParser: (p) =>
+        valueParser: (p: any) =>
           p.newValue === "" || p.newValue == null ? null : Number(p.newValue),
         cellClassRules: dirtyRule,
       },
@@ -781,7 +840,26 @@ export function SpreadsheetEditor() {
         },
       },
     ];
+    return defs.map((c: any) =>
+      c && c.field ? { ...c, hide: Boolean(hiddenCols[c.field]) } : c
+    ) as ColDef<GridRow>[];
   }, [brandNames, brands, hiddenCols, isCellDirty, products, recordPendingChange]);
+
+  // Sync React hiddenCols state imperatively to AG Grid so column toggles
+  // apply immediately even when AG Grid preserves internal column state.
+  React.useEffect(() => {
+    const api = gridApiRef.current;
+    if (!api) return;
+    const visibleFields: string[] = [];
+    const hiddenFields: string[] = [];
+    for (const col of columnDefs) {
+      if (!col.field) continue;
+      if (hiddenCols[col.field]) hiddenFields.push(col.field);
+      else visibleFields.push(col.field);
+    }
+    if (visibleFields.length > 0) api.setColumnsVisible(visibleFields, true);
+    if (hiddenFields.length > 0) api.setColumnsVisible(hiddenFields, false);
+  }, [hiddenCols, columnDefs]);
 
   const handleFillDown = React.useCallback(() => {
     const api = gridApiRef.current;
@@ -958,6 +1036,14 @@ export function SpreadsheetEditor() {
       state: view.columnsJson,
       applyOrder: true,
     });
+    const nextHidden: Record<string, boolean> = {};
+    for (const col of view.columnsJson as Array<{ colId?: string; hide?: boolean }>) {
+      if (col.colId) {
+        nextHidden[col.colId] = Boolean(col.hide);
+      }
+    }
+    userModifiedColsRef.current = true;
+    setHiddenCols(nextHidden);
     setShowViewsMenu(false);
   };
 
@@ -1112,8 +1198,34 @@ export function SpreadsheetEditor() {
           {/* Columns Visibility Popover */}
           {showColumnsMenu && (
             <div className="absolute right-24 top-10 z-40 w-64 max-h-80 overflow-y-auto rounded-md border border-border bg-surface p-3 shadow-lg text-xs space-y-1.5">
-              <div className="font-semibold pb-1 border-b border-border">
-                Toggle Columns
+              <div className="flex items-center justify-between pb-1.5 border-b border-border">
+                <span className="font-semibold">Toggle Columns</span>
+                <div className="flex items-center gap-2 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      userModifiedColsRef.current = true;
+                      const allVisible: Record<string, boolean> = {};
+                      for (const c of columnDefs) {
+                        if (c.field) allVisible[c.field] = false;
+                      }
+                      setHiddenCols(allVisible);
+                    }}
+                    className="text-primary hover:underline cursor-pointer"
+                  >
+                    Show all
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      userModifiedColsRef.current = true;
+                      setHiddenCols({ ...DEFAULT_HIDDEN_COLS });
+                    }}
+                    className="text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
+                  >
+                    Reset
+                  </button>
+                </div>
               </div>
               {columnDefs
                 .filter((c) => c.field && c.headerName)
@@ -1128,12 +1240,13 @@ export function SpreadsheetEditor() {
                       <input
                         type="checkbox"
                         checked={!isHidden}
-                        onChange={() =>
+                        onChange={() => {
+                          userModifiedColsRef.current = true;
                           setHiddenCols((prev) => ({
                             ...prev,
                             [field]: !isHidden,
-                          }))
-                        }
+                          }));
+                        }}
                       />
                       <span>{c.headerName}</span>
                     </label>
@@ -1279,6 +1392,15 @@ export function SpreadsheetEditor() {
             stopEditingWhenCellsLoseFocus
             onGridReady={(e: GridReadyEvent<GridRow>) => {
               gridApiRef.current = e.api;
+              const visibleFields: string[] = [];
+              const hiddenFields: string[] = [];
+              for (const col of columnDefs) {
+                if (!col.field) continue;
+                if (hiddenCols[col.field]) hiddenFields.push(col.field);
+                else visibleFields.push(col.field);
+              }
+              if (visibleFields.length > 0) e.api.setColumnsVisible(visibleFields, true);
+              if (hiddenFields.length > 0) e.api.setColumnsVisible(hiddenFields, false);
             }}
             onSelectionChanged={() => {
               setSelectedCount(

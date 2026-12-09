@@ -12,9 +12,22 @@ import {
   X,
   RotateCcw,
   Trash2,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import {
+  ImageStudioModal,
+  type ImageStudioSaveResult,
+  type ImageStudioTarget,
+} from "@/components/image-studio/image-studio-modal";
+import {
+  convertImageFile,
+  extractDroppedImages,
+  extractPastedImages,
+  isSupportedImageFile,
+  loadImageProcessingSettings,
+} from "@/lib/image-processing/convert";
 
 interface MatchedProduct {
   bcProductId: number;
@@ -26,6 +39,9 @@ interface MatchedProduct {
 interface BulkFileItem {
   id: string;
   file: File;
+  originalFile?: File;
+  originalFilename: string;
+  outputFormat?: string;
   previewUrl: string;
   hash: string;
   matchStatus: "EXACT" | "PREFIX" | "AMBIGUOUS" | "UNMATCHED" | "MANUAL";
@@ -73,6 +89,10 @@ export function BulkImporter() {
   const [searchResults, setSearchResults] = React.useState<MatchedProduct[]>(
     []
   );
+  const [studioState, setStudioState] = React.useState<{
+    itemId: string;
+    target: ImageStudioTarget;
+  } | null>(null);
 
   React.useEffect(() => {
     if (!assignTargetId) return;
@@ -103,28 +123,49 @@ export function BulkImporter() {
   }, [assignTargetId, productSearch]);
 
   const handleFilesSelected = async (fileList: FileList | File[]) => {
-    const valid = Array.from(fileList).filter((f) =>
-      f.type.startsWith("image/")
-    );
-    if (valid.length === 0) return;
+    const valid = Array.from(fileList).filter((f) => isSupportedImageFile(f));
+    if (valid.length === 0) {
+      setError("No supported image files found (JPEG, PNG, WebP, GIF, AVIF).");
+      return;
+    }
 
     setMatching(true);
     setError(null);
     setJobId(null);
 
     try {
+      const settings = await loadImageProcessingSettings();
       const seenHashes = new Set(items.map((i) => i.hash));
       const prepared: BulkFileItem[] = [];
+      const warnings: string[] = [];
 
-      for (const file of valid) {
-        const hash = await computeSha256(file);
+      for (const rawFile of valid) {
+        const hash = await computeSha256(rawFile);
         const isBatchDuplicate = seenHashes.has(hash);
         seenHashes.add(hash);
 
+        let finalFile = rawFile;
+        let outputFormat: string | undefined;
+        try {
+          const converted = await convertImageFile(rawFile, settings);
+          finalFile = converted.file;
+          outputFormat = converted.outputFormat;
+          if (converted.warning) warnings.push(converted.warning);
+        } catch (convErr) {
+          warnings.push(
+            convErr instanceof Error
+              ? convErr.message
+              : `Conversion skipped for ${rawFile.name}`
+          );
+        }
+
         prepared.push({
-          id: `${file.name}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
-          file,
-          previewUrl: URL.createObjectURL(file),
+          id: `${rawFile.name}-${Date.now()}-${Math.random().toString(36).slice(2)}`,
+          file: finalFile,
+          originalFile: settings.preserveOriginalFiles ? rawFile : undefined,
+          originalFilename: rawFile.name,
+          outputFormat,
+          previewUrl: URL.createObjectURL(finalFile),
           hash,
           matchStatus: "UNMATCHED",
           assignedProduct: null,
@@ -137,7 +178,11 @@ export function BulkImporter() {
         });
       }
 
-      // Match against BigCommerce catalog cache in chunks of 250
+      if (warnings.length > 0) {
+        setError(warnings.slice(0, 3).join(" "));
+      }
+
+      // Match against BigCommerce catalog cache in chunks of 250 using originalFilename
       const matchMap = new Map<
         string,
         {
@@ -156,7 +201,7 @@ export function BulkImporter() {
           body: JSON.stringify({
             files: chunk.map((c) => ({
               id: c.id,
-              filename: c.file.name,
+              filename: c.originalFilename,
               hash: c.hash,
             })),
           }),
@@ -230,6 +275,10 @@ export function BulkImporter() {
         fd.append("isThumbnail", String(item.isThumbnail));
         fd.append("sortOrder", String(item.sortOrder));
         fd.append("imageHash", item.hash);
+        fd.append("originalFilename", item.originalFilename);
+        if (item.outputFormat) {
+          fd.append("outputFormat", item.outputFormat);
+        }
         fd.append("file", item.file);
 
         try {
@@ -385,7 +434,15 @@ export function BulkImporter() {
   }, [items, filterTab]);
 
   return (
-    <div className="p-6 max-w-7xl mx-auto space-y-5">
+    <div
+      className="p-6 max-w-7xl mx-auto space-y-5"
+      onPaste={(e) => {
+        void extractPastedImages(e.clipboardData).then(({ files, errors }) => {
+          if (errors.length > 0) setError(errors.join(" "));
+          if (files.length > 0) void handleFilesSelected(files);
+        });
+      }}
+    >
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div>
           <h1 className="text-lg font-semibold tracking-tight">
@@ -450,9 +507,10 @@ export function BulkImporter() {
         onDrop={(e) => {
           e.preventDefault();
           setDragActive(false);
-          if (e.dataTransfer.files?.length) {
-            void handleFilesSelected(e.dataTransfer.files);
-          }
+          void extractDroppedImages(e.dataTransfer).then(({ files, errors }) => {
+            if (errors.length > 0) setError(errors.join(" "));
+            if (files.length > 0) void handleFilesSelected(files);
+          });
         }}
         onClick={() => fileInputRef.current?.click()}
         className={`rounded-lg border-2 border-dashed p-6 text-center cursor-pointer transition-colors ${
@@ -559,11 +617,31 @@ export function BulkImporter() {
                 {filteredItems.map((item) => (
                   <tr key={item.id} className="hover:bg-surface-muted/40">
                     <td className="px-3 py-1.5">
-                      <img
-                        src={item.previewUrl}
-                        alt={item.file.name}
-                        className="h-9 w-9 rounded border border-border object-cover bg-white"
-                      />
+                      <div className="flex items-center gap-1.5">
+                        <img
+                          src={item.previewUrl}
+                          alt={item.file.name}
+                          className="h-9 w-9 rounded border border-border object-cover bg-white"
+                        />
+                        <button
+                          type="button"
+                          disabled={uploading}
+                          onClick={() =>
+                            setStudioState({
+                              itemId: item.id,
+                              target: {
+                                mode: "new",
+                                filename: item.originalFilename || item.file.name,
+                                file: item.originalFile || item.file,
+                              },
+                            })
+                          }
+                          title="Edit in Image Studio"
+                          className="rounded p-1 text-muted-foreground hover:text-primary hover:bg-surface-muted cursor-pointer"
+                        >
+                          <Sparkles className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
                     </td>
                     <td className="px-3 py-1.5 font-mono max-w-[200px] truncate">
                       {item.file.name}
@@ -770,6 +848,27 @@ export function BulkImporter() {
           </div>
         </div>
       )}
+      {/* Integrated Image Studio */}
+      <ImageStudioModal
+        open={Boolean(studioState)}
+        target={studioState?.target ?? null}
+        onClose={() => setStudioState(null)}
+        onSave={(result: ImageStudioSaveResult) => {
+          if (!studioState) return;
+          setItems((prev) =>
+            prev.map((it) => {
+              if (it.id !== studioState.itemId) return it;
+              URL.revokeObjectURL(it.previewUrl);
+              return {
+                ...it,
+                file: result.file,
+                outputFormat: result.outputFormat,
+                previewUrl: URL.createObjectURL(result.file),
+              };
+            })
+          );
+        }}
+      />
     </div>
   );
 }

@@ -20,6 +20,8 @@ export async function POST(req: NextRequest) {
     const sortOrder =
       Number.parseInt(String(formData.get("sortOrder") ?? "0"), 10) || 0;
     const imageHash = String(formData.get("imageHash") ?? "") || null;
+    const originalFilename = String(formData.get("originalFilename") ?? "");
+    const outputFormat = String(formData.get("outputFormat") ?? "");
     const file = formData.get("file");
 
     if (!jobId || !itemId || Number.isNaN(productId) || !(file instanceof File)) {
@@ -82,7 +84,10 @@ export async function POST(req: NextRequest) {
         bcProductId: productId,
         entityType: "image",
         fieldName: "bulk_image_upload",
-        newValue: file.name,
+        newValue:
+          outputFormat && originalFilename
+            ? `${originalFilename} -> ${file.name} (${outputFormat.toUpperCase()})`
+            : file.name,
         status: "SUCCESS",
         jobId,
       },

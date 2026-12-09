@@ -6,22 +6,55 @@ export const dynamic = "force-dynamic";
 
 const PREFS_KEY = "app_preferences";
 
-const prefsSchema = z.object({
-  defaultPageSize: z.number().int().min(25).max(500).default(100),
-  syncBatchSize: z.number().int().min(10).max(100).default(50),
-  skipConflictsByDefault: z.boolean().default(true),
+const imageProcessingSchema = z.object({
+  defaultFormat: z.enum(["webp", "jpeg", "png"]).default("webp"),
+  quality: z.number().int().min(1).max(100).default(85),
+  preserveTransparency: z.boolean().default(true),
+  jpegBackgroundColor: z.string().regex(/^#[0-9a-fA-F]{6}$/).default("#ffffff"),
+  preserveOriginalDimensions: z.boolean().default(true),
+  maxWidth: z.number().int().min(64).max(10000).default(2048),
+  maxHeight: z.number().int().min(64).max(10000).default(2048),
+  preserveOriginalFiles: z.boolean().default(true),
 });
+
+const prefsSchema = z.object({
+  defaultPageSize: z.number().int().min(25).max(500).optional(),
+  syncBatchSize: z.number().int().min(10).max(100).optional(),
+  skipConflictsByDefault: z.boolean().optional(),
+  columnVisibility: z.record(z.string(), z.boolean()).optional(),
+  imageProcessing: imageProcessingSchema.optional(),
+});
+
+const DEFAULT_PREFS = {
+  defaultPageSize: 100,
+  syncBatchSize: 50,
+  skipConflictsByDefault: true,
+  columnVisibility: {} as Record<string, boolean>,
+  imageProcessing: {
+    defaultFormat: "webp" as const,
+    quality: 85,
+    preserveTransparency: true,
+    jpegBackgroundColor: "#ffffff",
+    preserveOriginalDimensions: true,
+    maxWidth: 2048,
+    maxHeight: 2048,
+    preserveOriginalFiles: true,
+  },
+};
 
 export async function GET() {
   try {
     const row = await prisma.appSetting.findUnique({
       where: { key: PREFS_KEY },
     });
+    const stored =
+      row?.valueJson && typeof row.valueJson === "object"
+        ? (row.valueJson as Record<string, unknown>)
+        : {};
     return NextResponse.json({
-      preferences: row?.valueJson ?? {
-        defaultPageSize: 100,
-        syncBatchSize: 50,
-        skipConflictsByDefault: true,
+      preferences: {
+        ...DEFAULT_PREFS,
+        ...stored,
       },
     });
   } catch (err) {
@@ -42,10 +75,24 @@ export async function POST(req: NextRequest) {
       );
     }
 
+    const existingRow = await prisma.appSetting.findUnique({
+      where: { key: PREFS_KEY },
+    });
+    const existing =
+      existingRow?.valueJson && typeof existingRow.valueJson === "object"
+        ? (existingRow.valueJson as Record<string, unknown>)
+        : {};
+
+    const merged = {
+      ...DEFAULT_PREFS,
+      ...existing,
+      ...parsed.data,
+    };
+
     const updated = await prisma.appSetting.upsert({
       where: { key: PREFS_KEY },
-      create: { key: PREFS_KEY, valueJson: parsed.data as object },
-      update: { valueJson: parsed.data as object },
+      create: { key: PREFS_KEY, valueJson: merged as object },
+      update: { valueJson: merged as object },
     });
 
     return NextResponse.json({ preferences: updated.valueJson });
