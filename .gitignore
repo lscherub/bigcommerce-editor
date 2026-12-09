@@ -39,3 +39,8 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+#bigcommerce
+BigCommerceAPI-credentials-5erw8ttwzf-riu4a8y1gqji7n4tyjqodrm8m5f8elw-1796242171281.txt
+BigCommerceAPI-credentials*
+bigcommerce_categories.py
