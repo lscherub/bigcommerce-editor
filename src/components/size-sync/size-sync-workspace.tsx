@@ -88,6 +88,8 @@ export function SizeSyncWorkspace() {
   const [sortDir, setSortDir] = React.useState<"asc" | "desc">("asc");
   const [brands, setBrands] = React.useState<string[]>([]);
   const [excludedCount, setExcludedCount] = React.useState(0);
+  const [orderedIds, setOrderedIds] = React.useState<string[]>([]);
+  const [eligibleIds, setEligibleIds] = React.useState<string[]>([]);
   const [search, setSearch] = React.useState("");
   const [debouncedSearch, setDebouncedSearch] = React.useState("");
   const [page, setPage] = React.useState(1);
@@ -104,7 +106,7 @@ export function SizeSyncWorkspace() {
   const [error, setError] = React.useState<string | null>(null);
 
   const [selectedIds, setSelectedIds] = React.useState<Set<string>>(new Set());
-  const lastClickedIdxRef = React.useRef<number | null>(null);
+  const anchorIdRef = React.useRef<string | null>(null);
   const [excludeConfirm, setExcludeConfirm] = React.useState<{
     action: "exclude" | "restore";
     mode: "selected" | "filtered";
@@ -155,6 +157,8 @@ export function SizeSyncWorkspace() {
         setItems(json.items ?? []);
         setBrands(json.meta?.brands ?? []);
         setExcludedCount(json.meta?.excludedCount ?? 0);
+        setOrderedIds(json.meta?.orderedIds ?? []);
+        setEligibleIds(json.meta?.eligibleIds ?? []);
         setPagination(
           json.pagination ?? { page: 1, pageSize: 100, total: 0, totalPages: 1 }
         );
@@ -258,38 +262,51 @@ export function SizeSyncWorkspace() {
   };
 
   const handleSelectAllEligible = () => {
-    const eligible = items.filter(isItemSelectable).map((i) => i.id);
-    setSelectedIds(new Set(eligible));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const id of eligibleIds) next.add(id);
+      return next;
+    });
   };
 
   const handleSelectAllVisible = () => {
-    setSelectedIds(new Set(items.map((i) => i.id)));
+    setSelectedIds((prev) => {
+      const next = new Set(prev);
+      for (const i of items) next.add(i.id);
+      return next;
+    });
   };
 
   const handleRowCheckboxClick = (
-    idx: number,
+    _idx: number,
     itemId: string,
     shiftKey: boolean
   ) => {
     setSelectedIds((prev) => {
       const next = new Set(prev);
-      if (shiftKey && lastClickedIdxRef.current !== null) {
-        const start = Math.min(lastClickedIdxRef.current, idx);
-        const end = Math.max(lastClickedIdxRef.current, idx);
-        const shouldSelect = !prev.has(itemId);
-        for (let i = start; i <= end; i++) {
-          const row = items[i];
-          if (!row) continue;
-          if (shouldSelect) next.add(row.id);
-          else next.delete(row.id);
+      const anchor = anchorIdRef.current;
+      if (shiftKey && anchor) {
+        const idxA = orderedIds.indexOf(anchor);
+        const idxB = orderedIds.indexOf(itemId);
+        if (idxA !== -1 && idxB !== -1) {
+          const start = Math.min(idxA, idxB);
+          const end = Math.max(idxA, idxB);
+          const shouldSelect = !prev.has(itemId);
+          for (let i = start; i <= end; i++) {
+            const id = orderedIds[i];
+            if (!id) continue;
+            if (shouldSelect) next.add(id);
+            else next.delete(id);
+          }
+          return next;
         }
-      } else {
-        if (next.has(itemId)) next.delete(itemId);
-        else next.add(itemId);
       }
+
+      if (next.has(itemId)) next.delete(itemId);
+      else next.add(itemId);
       return next;
     });
-    lastClickedIdxRef.current = idx;
+    anchorIdRef.current = itemId;
   };
 
   const handleExecuteExclude = async () => {
@@ -728,7 +745,10 @@ export function SizeSyncWorkspace() {
                 variant="ghost"
                 size="sm"
                 className="h-7"
-                onClick={() => setSelectedIds(new Set())}
+                onClick={() => {
+                  setSelectedIds(new Set());
+                  anchorIdRef.current = null;
+                }}
               >
                 Clear
               </Button>
@@ -867,8 +887,8 @@ export function SizeSyncWorkspace() {
                       <tr
                         key={item.id}
                         className={`hover:bg-surface-muted/40 ${
-                          item.isExcluded ? "opacity-60" : ""
-                        }`}
+                          isChecked ? "bg-primary/10" : ""
+                        } ${item.isExcluded ? "opacity-60" : ""}`}
                       >
                         <td className="px-3 py-2">
                           <input

@@ -32,9 +32,13 @@ import {
   ImageOff,
   AlertTriangle,
   Loader2,
+  Pin,
+  PinOff,
+  FolderTree,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
+import { CategoryPickerModal } from "./category-picker-modal";
 import { formatNumber } from "@/lib/utils";
 import type {
   GridRow,
@@ -196,6 +200,9 @@ export function SpreadsheetEditor() {
   const [brands, setBrands] = React.useState<
     Array<{ bcBrandId: number; name: string }>
   >([]);
+  const [categories, setCategories] = React.useState<
+    Array<{ bcCategoryId: number; parentId: number; name: string }>
+  >([]);
   const [pagination, setPagination] = React.useState({
     page: 1,
     pageSize: 100,
@@ -221,6 +228,11 @@ export function SpreadsheetEditor() {
   const [imageTarget, setImageTarget] = React.useState<{
     id: number;
     name: string;
+  } | null>(null);
+  const [categoryTarget, setCategoryTarget] = React.useState<{
+    productIds: number[];
+    productLabel: string;
+    initialCategoryIds: number[];
   } | null>(null);
 
   // Column customization & Saved Views
@@ -251,8 +263,18 @@ export function SpreadsheetEditor() {
     sortOrder: true,
   };
 
+  const DEFAULT_PINNED_COLS: Record<string, boolean> = {
+    thumbnailUrl: true,
+    bcProductId: true,
+    sku: true,
+    name: true,
+  };
+
   const [hiddenCols, setHiddenCols] = React.useState<Record<string, boolean>>(
     { ...DEFAULT_HIDDEN_COLS }
+  );
+  const [pinnedCols, setPinnedCols] = React.useState<Record<string, boolean>>(
+    { ...DEFAULT_PINNED_COLS }
   );
 
   // Bulk apply controls
@@ -334,6 +356,7 @@ export function SpreadsheetEditor() {
       setProducts(json.items ?? []);
       setPagination(json.pagination);
       setBrands(json.meta?.brands ?? []);
+      setCategories(json.meta?.categories ?? []);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load products");
     } finally {
@@ -367,8 +390,14 @@ export function SpreadsheetEditor() {
           for (const [field, hidden] of Object.entries(persisted)) {
             merged[field] = Boolean(hidden);
           }
+          const persistedPinned = json.preferences.pinnedColumns ?? {};
+          const mergedPinned: Record<string, boolean> = { ...DEFAULT_PINNED_COLS };
+          for (const [field, isPinned] of Object.entries(persistedPinned)) {
+            mergedPinned[field] = Boolean(isPinned);
+          }
           userModifiedColsRef.current = false;
           setHiddenCols(merged);
+          setPinnedCols(mergedPinned);
         }
       }
     } catch {
@@ -395,6 +424,7 @@ export function SpreadsheetEditor() {
     const handle = setTimeout(() => {
       const payload = {
         columnVisibility: hiddenCols,
+        pinnedColumns: pinnedCols,
       };
       void fetch("/api/preferences", {
         method: "POST",
@@ -405,7 +435,7 @@ export function SpreadsheetEditor() {
       }).catch(() => {});
     }, 300);
     return () => clearTimeout(handle);
-  }, [hiddenCols, prefsLoaded]);
+  }, [hiddenCols, pinnedCols, prefsLoaded]);
 
   const rows = React.useMemo(() => {
     const baseRows = flattenProductsToRows(products, includeVariants);
@@ -506,6 +536,14 @@ export function SpreadsheetEditor() {
     },
     [pendingEdits]
   );
+
+  const categoryNameMap = React.useMemo(() => {
+    const map = new Map<number, string>();
+    for (const c of categories) {
+      map.set(c.bcCategoryId, c.name);
+    }
+    return map;
+  }, [categories]);
 
   const brandNames = React.useMemo(
     () => brands.map((b) => b.name),
@@ -629,6 +667,39 @@ export function SpreadsheetEditor() {
           );
         },
         cellClassRules: dirtyRule,
+      },
+      {
+        headerName: "Categories",
+        field: "categoryIds",
+        width: 200,
+        editable: false,
+        cellRenderer: (params: ICellRendererParams<GridRow>) => {
+          const row = params.data;
+          if (!row || row.entityType === "variant") return null;
+          const ids = Array.isArray(row.categoryIds) ? row.categoryIds : [];
+          const label =
+            ids.length === 0
+              ? "Assign categories..."
+              : ids.map((id) => categoryNameMap.get(id) ?? `#${id}`).join(", ");
+          return (
+            <button
+              type="button"
+              onClick={() =>
+                setCategoryTarget({
+                  productIds: [row.bcProductId],
+                  productLabel: row.name,
+                  initialCategoryIds: ids,
+                })
+              }
+              title={label}
+              className={`text-left w-full truncate hover:underline cursor-pointer ${
+                ids.length === 0 ? "text-muted-foreground italic" : "text-primary"
+              }`}
+            >
+              {label}
+            </button>
+          );
+        },
       },
       {
         headerName: "Price",
@@ -886,25 +957,36 @@ export function SpreadsheetEditor() {
       },
     ];
     return defs.map((c: any) =>
-      c && c.field ? { ...c, hide: Boolean(hiddenCols[c.field]) } : c
+      c && c.field
+        ? {
+            ...c,
+            hide: Boolean(hiddenCols[c.field]),
+            pinned: pinnedCols[c.field] ? "left" : null,
+          }
+        : c
     ) as ColDef<GridRow>[];
-  }, [brandNames, brands, hiddenCols, isCellDirty, products, recordPendingChange]);
+  }, [brandNames, brands, categoryNameMap, hiddenCols, pinnedCols, isCellDirty, products, recordPendingChange]);
 
-  // Sync React hiddenCols state imperatively to AG Grid so column toggles
-  // apply immediately even when AG Grid preserves internal column state.
+  // Sync React hiddenCols & pinnedCols state imperatively to AG Grid
   React.useEffect(() => {
     const api = gridApiRef.current;
     if (!api) return;
     const visibleFields: string[] = [];
     const hiddenFields: string[] = [];
+    const pinnedFields: string[] = [];
+    const unpinnedFields: string[] = [];
     for (const col of columnDefs) {
       if (!col.field) continue;
       if (hiddenCols[col.field]) hiddenFields.push(col.field);
       else visibleFields.push(col.field);
+      if (pinnedCols[col.field]) pinnedFields.push(col.field);
+      else unpinnedFields.push(col.field);
     }
     if (visibleFields.length > 0) api.setColumnsVisible(visibleFields, true);
     if (hiddenFields.length > 0) api.setColumnsVisible(hiddenFields, false);
-  }, [hiddenCols, columnDefs]);
+    if (pinnedFields.length > 0) api.setColumnsPinned(pinnedFields, "left");
+    if (unpinnedFields.length > 0) api.setColumnsPinned(unpinnedFields, null);
+  }, [hiddenCols, pinnedCols, columnDefs]);
 
   const handleFillDown = React.useCallback(() => {
     const api = gridApiRef.current;
@@ -1500,11 +1582,11 @@ export function SpreadsheetEditor() {
             </>
           )}
 
-          {/* Columns Visibility Popover */}
+          {/* Columns Visibility & Freeze Popover */}
           {showColumnsMenu && (
-            <div className="absolute right-24 top-10 z-40 w-64 max-h-80 overflow-y-auto rounded-md border border-border bg-surface p-3 shadow-lg text-xs space-y-1.5">
+            <div className="absolute right-24 top-10 z-40 w-72 max-h-80 overflow-y-auto rounded-md border border-border bg-surface p-3 shadow-lg text-xs space-y-1.5">
               <div className="flex items-center justify-between pb-1.5 border-b border-border">
-                <span className="font-semibold">Toggle Columns</span>
+                <span className="font-semibold">Columns &amp; Freeze</span>
                 <div className="flex items-center gap-2 text-[11px]">
                   <button
                     type="button"
@@ -1525,6 +1607,7 @@ export function SpreadsheetEditor() {
                     onClick={() => {
                       userModifiedColsRef.current = true;
                       setHiddenCols({ ...DEFAULT_HIDDEN_COLS });
+                      setPinnedCols({ ...DEFAULT_PINNED_COLS });
                     }}
                     className="text-muted-foreground hover:text-foreground hover:underline cursor-pointer"
                   >
@@ -1537,24 +1620,49 @@ export function SpreadsheetEditor() {
                 .map((c) => {
                   const field = c.field!;
                   const isHidden = Boolean(hiddenCols[field]);
+                  const isPinned = Boolean(pinnedCols[field]);
                   return (
-                    <label
+                    <div
                       key={field}
-                      className="flex items-center gap-2 cursor-pointer py-0.5"
+                      className="flex items-center justify-between gap-2 py-0.5"
                     >
-                      <input
-                        type="checkbox"
-                        checked={!isHidden}
-                        onChange={() => {
+                      <label className="flex items-center gap-2 cursor-pointer flex-1 min-w-0">
+                        <input
+                          type="checkbox"
+                          checked={!isHidden}
+                          onChange={() => {
+                            userModifiedColsRef.current = true;
+                            setHiddenCols((prev) => ({
+                              ...prev,
+                              [field]: !isHidden,
+                            }));
+                          }}
+                        />
+                        <span className="truncate">{c.headerName}</span>
+                      </label>
+                      <button
+                        type="button"
+                        onClick={() => {
                           userModifiedColsRef.current = true;
-                          setHiddenCols((prev) => ({
+                          setPinnedCols((prev) => ({
                             ...prev,
-                            [field]: !isHidden,
+                            [field]: !isPinned,
                           }));
                         }}
-                      />
-                      <span>{c.headerName}</span>
-                    </label>
+                        title={isPinned ? "Unfreeze column" : "Freeze column to left"}
+                        className={`rounded p-1 cursor-pointer transition-colors ${
+                          isPinned
+                            ? "text-primary bg-primary/10 hover:bg-primary/20"
+                            : "text-muted-foreground hover:text-foreground hover:bg-surface-muted"
+                        }`}
+                      >
+                        {isPinned ? (
+                          <Pin className="h-3 w-3" />
+                        ) : (
+                          <PinOff className="h-3 w-3 opacity-50" />
+                        )}
+                      </button>
+                    </div>
                   );
                 })}
             </div>
@@ -1672,6 +1780,32 @@ export function SpreadsheetEditor() {
                   </Button>
                   <Button
                     size="sm"
+                    variant="outline"
+                    className="h-7"
+                    onClick={() => {
+                      const selectedRows = gridApiRef.current?.getSelectedRows() ?? [];
+                      const ids = Array.from(
+                        new Set(
+                          selectedRows
+                            .filter((r) => r.entityType === "product")
+                            .map((r) => r.bcProductId)
+                        )
+                      );
+                      if (ids.length === 0) return;
+                      const firstRow = selectedRows.find((r) => r.entityType === "product");
+                      setCategoryTarget({
+                        productIds: ids,
+                        productLabel: firstRow?.name ?? `${ids.length} products`,
+                        initialCategoryIds:
+                          ids.length === 1 && firstRow ? firstRow.categoryIds : [],
+                      });
+                    }}
+                  >
+                    <FolderTree className="h-3 w-3" />
+                    Categories
+                  </Button>
+                  <Button
+                    size="sm"
                     variant="destructive"
                     className="h-7"
                     onClick={() => void openDeleteModal("selected")}
@@ -1760,18 +1894,34 @@ export function SpreadsheetEditor() {
               checkboxes: true,
               headerCheckbox: true,
             }}
+            selectionColumnDef={{
+              pinned: "left",
+              lockPosition: "left",
+              width: 44,
+              maxWidth: 44,
+              resizable: false,
+              suppressHeaderMenuButton: true,
+              headerTooltip: "Select products for bulk actions / deletion",
+              cellClass: "bg-surface-muted/40 border-r border-border",
+            }}
             stopEditingWhenCellsLoseFocus
             onGridReady={(e: GridReadyEvent<GridRow>) => {
               gridApiRef.current = e.api;
               const visibleFields: string[] = [];
               const hiddenFields: string[] = [];
+              const pinnedFields: string[] = [];
+              const unpinnedFields: string[] = [];
               for (const col of columnDefs) {
                 if (!col.field) continue;
                 if (hiddenCols[col.field]) hiddenFields.push(col.field);
                 else visibleFields.push(col.field);
+                if (pinnedCols[col.field]) pinnedFields.push(col.field);
+                else unpinnedFields.push(col.field);
               }
               if (visibleFields.length > 0) e.api.setColumnsVisible(visibleFields, true);
               if (hiddenFields.length > 0) e.api.setColumnsVisible(hiddenFields, false);
+              if (pinnedFields.length > 0) e.api.setColumnsPinned(pinnedFields, "left");
+              if (unpinnedFields.length > 0) e.api.setColumnsPinned(unpinnedFields, null);
             }}
             onSelectionChanged={() => {
               setSelectedCount(
@@ -1888,6 +2038,21 @@ export function SpreadsheetEditor() {
           void fetchProducts();
         }}
       />
+
+      {/* BigCommerce Category Picker Modal */}
+      {categoryTarget && (
+        <CategoryPickerModal
+          key={categoryTarget.productIds.join(",")}
+          open={true}
+          productIds={categoryTarget.productIds}
+          productLabel={categoryTarget.productLabel}
+          initialCategoryIds={categoryTarget.initialCategoryIds}
+          onClose={() => setCategoryTarget(null)}
+          onSaved={() => {
+            void fetchProducts();
+          }}
+        />
+      )}
 
       {/* Bulk Delete Confirmation & Results Modal */}
       {deleteModalOpen && (

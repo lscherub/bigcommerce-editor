@@ -22,6 +22,7 @@ const prefsSchema = z.object({
   syncBatchSize: z.number().int().min(10).max(100).optional(),
   skipConflictsByDefault: z.boolean().optional(),
   columnVisibility: z.record(z.string(), z.boolean()).optional(),
+  pinnedColumns: z.record(z.string(), z.boolean()).optional(),
   imageProcessing: imageProcessingSchema.optional(),
 });
 
@@ -30,6 +31,7 @@ const DEFAULT_PREFS = {
   syncBatchSize: 50,
   skipConflictsByDefault: true,
   columnVisibility: {} as Record<string, boolean>,
+  pinnedColumns: {} as Record<string, boolean>,
   imageProcessing: {
     defaultFormat: "webp" as const,
     quality: 85,

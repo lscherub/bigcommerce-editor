@@ -42,6 +42,8 @@ export async function GET(req: NextRequest) {
     let totalItems = 0;
     let brands: string[] = [];
     let excludedCount = 0;
+    let orderedIds: string[] = [];
+    let eligibleIds: string[] = [];
 
     if (activeRun) {
       // Only surface items tied to an actual BigCommerce product (never Pricing App-only rows)
@@ -85,13 +87,25 @@ export async function GET(req: NextRequest) {
               ? [{ currentBcName: sortDir }]
               : [{ matchStatus: sortDir }, { sku: "asc" }];
 
-      const [count, rows, brandGroups, exCount] = await Promise.all([
+      const [count, rows, allMatchingKeys, brandGroups, exCount] = await Promise.all([
         prisma.sizeSyncItem.count({ where }),
         prisma.sizeSyncItem.findMany({
           where,
           orderBy,
           skip: (page - 1) * pageSize,
           take: pageSize,
+        }),
+        prisma.sizeSyncItem.findMany({
+          where,
+          orderBy,
+          select: {
+            id: true,
+            isExcluded: true,
+            bcProductId: true,
+            applyStatus: true,
+            matchStatus: true,
+            reviewDecision: true,
+          },
         }),
         prisma.sizeSyncItem.findMany({
           where: { runId: activeRun.id, bcProductId: { not: null }, brandName: { not: "" } },
@@ -105,6 +119,17 @@ export async function GET(req: NextRequest) {
       ]);
       totalItems = count;
       items = rows;
+      orderedIds = allMatchingKeys.map((k) => k.id);
+      eligibleIds = allMatchingKeys
+        .filter(
+          (k) =>
+            !k.isExcluded &&
+            k.bcProductId !== null &&
+            k.applyStatus !== "SUCCESS" &&
+            (k.matchStatus === "READY_TO_UPDATE" ||
+              (k.matchStatus === "MANUAL_REVIEW" && k.reviewDecision === "APPROVED"))
+        )
+        .map((k) => k.id);
       brands = brandGroups.map((b) => b.brandName);
       excludedCount = exCount;
     }
@@ -117,6 +142,8 @@ export async function GET(req: NextRequest) {
       meta: {
         brands,
         excludedCount,
+        orderedIds,
+        eligibleIds,
       },
       pagination: {
         page,
