@@ -20,6 +20,7 @@ import {
 } from "@/lib/image-processing/types";
 import type { SizeTerminologyMapping } from "@/lib/pricing-app/size-matcher";
 import { formatDateTime, formatNumber } from "@/lib/utils";
+import { CategoryRulesManager } from "@/components/settings/category-rules-manager";
 
 interface HealthResponse {
   ok: boolean;
@@ -861,6 +862,9 @@ export default function SettingsPage() {
           )}
         </CardContent>
       </Card>
+
+      {/* Category Suggestion Rules */}
+      <CategoryRulesManager />
 
       {/* Recent Sync Logs */}
       <Card>

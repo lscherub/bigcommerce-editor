@@ -372,3 +372,43 @@ model SizeSyncItem {
   @@index([runId, isExcluded])
   @@index([runId, brandName])
 }
+
+// ============================================================================
+// Category Suggestion Engine (Local Rule-Based & Feedback)
+// ============================================================================
+
+model CategorySuggestionRule {
+  id               String   @id @default(cuid())
+  name             String
+  keywords         String[]
+  negativeKeywords String[] @default([])
+  searchFields     String[] @default(["name", "description"])
+  categoryIds      Int[]
+  matchMode        String   @default("ANY") // ANY | ALL | PHRASE
+  priority         Int      @default(10)
+  enabled          Boolean  @default(true)
+  notes            String   @default("")
+  createdAt        DateTime @default(now())
+  updatedAt        DateTime @updatedAt
+
+  @@index([enabled])
+  @@index([priority])
+}
+
+model CategorySuggestionFeedback {
+  id              String   @id @default(cuid())
+  bcProductId     Int
+  productName     String   @default("")
+  brandName       String   @default("")
+  categoryId      Int
+  ruleId          String?
+  action          String   // ACCEPTED | REJECTED | MANUAL_ADD | MANUAL_REMOVE
+  matchedKeywords String[] @default([])
+  createdAt       DateTime @default(now())
+
+  @@index([bcProductId])
+  @@index([categoryId])
+  @@index([ruleId])
+  @@index([action])
+  @@index([createdAt])
+}

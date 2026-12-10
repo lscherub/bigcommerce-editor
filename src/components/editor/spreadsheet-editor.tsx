@@ -35,10 +35,13 @@ import {
   Pin,
   PinOff,
   FolderTree,
+  Sparkles,
 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { CategoryPickerModal } from "./category-picker-modal";
+import { CategorySuggestModal } from "./category-suggest-modal";
+import type { ProductInput } from "@/lib/category-suggestions/types";
 import { formatNumber } from "@/lib/utils";
 import type {
   GridRow,
@@ -234,6 +237,9 @@ export function SpreadsheetEditor() {
     productLabel: string;
     initialCategoryIds: number[];
   } | null>(null);
+  const [suggestProductsTarget, setSuggestProductsTarget] = React.useState<
+    ProductInput[] | null
+  >(null);
 
   // Column customization & Saved Views
   const [showColumnsMenu, setShowColumnsMenu] = React.useState(false);
@@ -682,22 +688,43 @@ export function SpreadsheetEditor() {
               ? "Assign categories..."
               : ids.map((id) => categoryNameMap.get(id) ?? `#${id}`).join(", ");
           return (
-            <button
-              type="button"
-              onClick={() =>
-                setCategoryTarget({
-                  productIds: [row.bcProductId],
-                  productLabel: row.name,
-                  initialCategoryIds: ids,
-                })
-              }
-              title={label}
-              className={`text-left w-full truncate hover:underline cursor-pointer ${
-                ids.length === 0 ? "text-muted-foreground italic" : "text-primary"
-              }`}
-            >
-              {label}
-            </button>
+            <div className="flex items-center gap-1 w-full">
+              <button
+                type="button"
+                onClick={() =>
+                  setCategoryTarget({
+                    productIds: [row.bcProductId],
+                    productLabel: row.name,
+                    initialCategoryIds: ids,
+                  })
+                }
+                title={label}
+                className={`text-left flex-1 min-w-0 truncate hover:underline cursor-pointer ${
+                  ids.length === 0 ? "text-muted-foreground italic" : "text-primary"
+                }`}
+              >
+                {label}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  setSuggestProductsTarget([
+                    {
+                      bcProductId: row.bcProductId,
+                      name: row.name,
+                      brandName: row.brandName,
+                      description: row.description,
+                      sku: row.sku,
+                      categoryIds: ids,
+                    },
+                  ])
+                }
+                title="Suggest Categories"
+                className="shrink-0 rounded p-0.5 text-primary/70 hover:text-primary hover:bg-primary/10 cursor-pointer"
+              >
+                <Sparkles className="h-3 w-3" />
+              </button>
+            </div>
           );
         },
       },
@@ -1806,6 +1833,34 @@ export function SpreadsheetEditor() {
                   </Button>
                   <Button
                     size="sm"
+                    variant="outline"
+                    className="h-7"
+                    onClick={() => {
+                      const selectedRows = gridApiRef.current?.getSelectedRows() ?? [];
+                      const byProductId = new Map<number, ProductInput>();
+                      for (const r of selectedRows) {
+                        if (r.entityType !== "product") continue;
+                        if (!byProductId.has(r.bcProductId)) {
+                          byProductId.set(r.bcProductId, {
+                            bcProductId: r.bcProductId,
+                            name: r.name,
+                            brandName: r.brandName,
+                            description: r.description,
+                            sku: r.sku,
+                            categoryIds: r.categoryIds,
+                          });
+                        }
+                      }
+                      const list = Array.from(byProductId.values());
+                      if (list.length === 0) return;
+                      setSuggestProductsTarget(list);
+                    }}
+                  >
+                    <Sparkles className="h-3 w-3" />
+                    Suggest Categories
+                  </Button>
+                  <Button
+                    size="sm"
                     variant="destructive"
                     className="h-7"
                     onClick={() => void openDeleteModal("selected")}
@@ -2048,6 +2103,19 @@ export function SpreadsheetEditor() {
           productLabel={categoryTarget.productLabel}
           initialCategoryIds={categoryTarget.initialCategoryIds}
           onClose={() => setCategoryTarget(null)}
+          onSaved={() => {
+            void fetchProducts();
+          }}
+        />
+      )}
+
+      {/* Rule-Based Category Suggestion Modal */}
+      {suggestProductsTarget && (
+        <CategorySuggestModal
+          key={suggestProductsTarget.map((p) => p.bcProductId).join(",")}
+          open={true}
+          products={suggestProductsTarget}
+          onClose={() => setSuggestProductsTarget(null)}
           onSaved={() => {
             void fetchProducts();
           }}

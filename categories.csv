@@ -1,0 +1,45 @@
+name,category_id,tree_id,parent_id,is_visible
+Bath,18,1,58,False
+Garden,19,1,0,False
+Publications,20,1,0,False
+Kitchen,21,1,0,False
+Utility,22,1,0,False
+Shop All,23,1,0,True
+Vitamins & Supplements,26,1,0,True
+Core Wellness,27,1,26,True
+Antioxidants & Immune,28,1,27,True
+Blood Sugar Support,29,1,27,True
+Cleanse & Detox,30,1,27,True
+"Stress, Sleep & Energy",31,1,27,True
+Pain & Inflammation Support,32,1,27,True
+Weight Management,33,1,27,True
+Superfoods,34,1,27,True
+Sport & Amino Acids,35,1,27,True
+Functional Nutrition,36,1,27,True
+Proteins & Meal Replacements,37,1,27,True
+Omega & Oils,38,1,27,True
+Minerals,39,1,27,True
+Multivitamin,40,1,27,True
+Vitamin A-Z,41,1,27,True
+Organ & Systems Support,42,1,26,True
+Organ Health,43,1,42,True
+"Brain, Vision & Allergies",44,1,42,True
+"Hair, Skin & Nails",45,1,42,True
+Heart Health,46,1,42,True
+"Liver, Kidney & Digestion",47,1,42,True
+Targeted Support,48,1,26,True
+Herbs & Tinctures,49,1,48,True
+Homeopathics,50,1,48,True
+Professional Products,51,1,48,True
+By Group,52,1,26,True
+Men's Health,53,1,52,True
+Women's Health,54,1,52,True
+Pet Health,55,1,52,True
+Beauty & Household,56,1,0,True
+Personal Care,57,1,56,True
+Bath & Bodycare,58,1,57,True
+Facial & Skin Care,59,1,57,True
+Face Masks,60,1,57,True
+Hair Care,61,1,57,True
+Oral Hygiene,62,1,57,True
+Makeup,63,1,57,True
